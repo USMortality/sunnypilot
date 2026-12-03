@@ -14,9 +14,10 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
+from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import get_minimum_set_speed
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import MANUAL_CONFIRM_TIMEOUT, Mode
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import compare_cluster_target, set_speed_limit_assist_availability
 
 ButtonType = car.CarState.ButtonEvent.Type
@@ -39,6 +40,8 @@ LIMIT_MIN_ACC = -1.5  # m/s^2 Maximum deceleration allowed for limit controllers
 LIMIT_MAX_ACC = 1.0   # m/s^2 Maximum acceleration allowed for limit controllers to provide while active.
 LIMIT_MIN_SPEED = 8.33  # m/s, Minimum speed limit to provide as solution on limit controllers.
 LIMIT_SPEED_OFFSET_TH = -1.  # m/s Maximum offset between speed limit and current speed for adapting state.
+V_CRUISE_MIN = 8.  # km/h
+V_CRUISE_MAX = 145.  # km/h
 V_CRUISE_UNSET = 255.
 
 CRUISE_BUTTONS_PLUS = (ButtonType.accelCruise, ButtonType.resumeCruise)
@@ -64,7 +67,9 @@ class SpeedLimitAssist:
     set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
     self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
     self.long_enabled = False
-    self.long_enabled_prev = False
+    self.long_engaged_prev = False
+    self.long_override = False
+    self.manual_override_guard_timer = 0
     self.is_enabled = False
     self.is_active = False
     self.output_v_target = V_CRUISE_UNSET
@@ -82,16 +87,22 @@ class SpeedLimitAssist:
     self._speed_limit = 0.
     self._speed_limit_final_last = 0.
     self.speed_limit_prev = 0.
+    self.manual_prompt_limit_conv = None
+    self.manual_prompt_expiry = 0.
     self.speed_limit_final_last_conv = 0
     self.prev_speed_limit_final_last_conv = 0
     self._distance = 0.
     self.state = SpeedLimitAssistState.disabled
-    self._state_prev = SpeedLimitAssistState.disabled
     self.pcm_op_long = CP.openpilotLongitudinalControl and CP.pcmCruise
 
     self._plus_hold = 0.
     self._minus_hold = 0.
     self._release_toggle_prev = 0
+    self._buttons_pressed_prev = 0
+    self._button_press_times = {}
+    self.manual_prompt_started_at = 0.
+    self.manual_prompt_started_frame = -1
+    self.manual_pre_prompt_button_release_until = 0.
 
     # TODO-SP: SLA's own output_a_target for planner
     # Solution functions mapped to respective states
@@ -106,11 +117,40 @@ class SpeedLimitAssist:
 
   @property
   def speed_limit_changed(self) -> bool:
-    return self._has_speed_limit and bool(self._speed_limit != self.speed_limit_prev)
+    # Ignore temporary source/map-data gaps and sub-unit fluctuations. A
+    # returning limit is a change only if it differs by at least one display
+    # unit from the last valid selected limit.
+    if self._speed_limit <= 0.:
+      return False
+    speed_conv = CV.MS_TO_KPH if self.is_metric else CV.MS_TO_MPH
+    return abs(self._speed_limit - self.speed_limit_prev) * speed_conv >= 1.0
 
   @property
   def v_cruise_cluster_changed(self) -> bool:
     return bool(self.v_cruise_cluster_conv != self.prev_v_cruise_cluster_conv)
+
+  @property
+  def manual_cruise_override(self) -> bool:
+    # SLC can move the cluster set speed to its target. That controller-owned
+    # change must not be mistaken for a driver override. SLC writes the set
+    # speed to 0.1 km/h precision, so allow only that rounding difference.
+    if self.pcm_op_long:
+      return (self.v_cruise_cluster_changed and self.v_cruise_cluster_conv != self.target_set_speed_conv and
+              not self.set_speed_moved_toward_target)
+
+    target_error_kph = abs(self.v_cruise_cluster - self._speed_limit_final_last) * CV.MS_TO_KPH
+    return self.v_cruise_cluster_changed and target_error_kph > 0.1
+
+  @property
+  def set_speed_at_target(self) -> bool:
+    # Match the set speed cruise_ext writes for the target: clipped, at 0.1 km/h precision.
+    v_cruise_min = V_CRUISE_MIN if self.CP_SP.pcmCruiseSpeed else get_minimum_set_speed(self.is_metric)
+    target_kph = min(max(self._speed_limit_final_last * CV.MS_TO_KPH, v_cruise_min), V_CRUISE_MAX)
+    return self._has_speed_limit and abs(self.v_cruise_cluster * CV.MS_TO_KPH - target_kph) <= 0.1
+
+  @property
+  def set_speed_changed(self) -> bool:
+    return abs(self.v_cruise_cluster - self.v_cruise_cluster_prev) * CV.MS_TO_KPH > 0.05
 
   @property
   def target_set_speed_confirmed(self) -> bool:
@@ -120,18 +160,9 @@ class SpeedLimitAssist:
   def v_cruise_cluster_below_confirm_speed_threshold(self) -> bool:
     return bool(self.v_cruise_cluster_conv < CONFIRM_SPEED_THRESHOLD[self.is_metric])
 
-  def update_active_event(self, events_sp: EventsSP) -> None:
-    if self.v_cruise_cluster_below_confirm_speed_threshold:
-      events_sp.add(EventNameSP.speedLimitChanged)
-    else:
-      events_sp.add(EventNameSP.speedLimitActive)
-
   def get_v_target_from_control(self) -> float:
-    if self._has_speed_limit:
-      if self.pcm_op_long and self.is_enabled:
-        return self._speed_limit_final_last
-      if not self.pcm_op_long and self.is_active:
-        return self._speed_limit_final_last
+    if self._has_speed_limit and self.is_active:
+      return self._speed_limit_final_last
 
     # Fallback
     return V_CRUISE_UNSET
@@ -146,16 +177,36 @@ class SpeedLimitAssist:
       set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
       self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
 
-  def update_buttons(self, release_toggle: int) -> None:
+  def update_buttons(self, release_toggle: int, buttons_pressed: int = 0) -> None:
+    now = time.monotonic()
+    newly_pressed = buttons_pressed & ~self._buttons_pressed_prev
+    for button in (*CRUISE_BUTTONS_PLUS, *CRUISE_BUTTONS_MINUS):
+      if newly_pressed & (1 << button):
+        self._button_press_times[button] = now
+    self._buttons_pressed_prev = buttons_pressed
+
     released = self._release_toggle_prev ^ release_toggle
     self._release_toggle_prev = release_toggle
     if not released:
       return
-    now = time.monotonic()
-    if any((released >> b) & 1 for b in CRUISE_BUTTONS_PLUS):
-      self._plus_hold = max(self._plus_hold, now + CRUISE_BUTTON_CONFIRM_HOLD)
-    if any((released >> b) & 1 for b in CRUISE_BUTTONS_MINUS):
-      self._minus_hold = max(self._minus_hold, now + CRUISE_BUTTON_CONFIRM_HOLD)
+
+    for buttons, hold_attr in ((CRUISE_BUTTONS_PLUS, "_plus_hold"), (CRUISE_BUTTONS_MINUS, "_minus_hold")):
+      released_buttons = [button for button in buttons if released & (1 << button)]
+      if released_buttons:
+        press_times = [self._button_press_times.pop(button, None) for button in released_buttons]
+        press_times = [press_time for press_time in press_times if press_time is not None]
+        press_started_after_prompt = press_times and max(press_times) >= self.manual_prompt_started_at
+        if press_times and not press_started_after_prompt and self.state == SpeedLimitAssistState.preActive:
+          self.manual_pre_prompt_button_release_until = max(
+            self.manual_pre_prompt_button_release_until, now + CRUISE_BUTTON_CONFIRM_HOLD
+          )
+
+        # A short tap can miss the sampled pressed state. Accept its release only
+        # after the prompt was already visible for at least one planner update.
+        missed_short_tap_during_prompt = (not press_times and self.state == SpeedLimitAssistState.preActive and
+                                          self.frame > self.manual_prompt_started_frame)
+        if press_started_after_prompt or missed_short_tap_during_prompt:
+          setattr(self, hold_attr, max(getattr(self, hold_attr), now + CRUISE_BUTTON_CONFIRM_HOLD))
 
   def _get_button_release(self, req_plus: bool, req_minus: bool) -> bool:
     now = time.monotonic()
@@ -192,14 +243,8 @@ class SpeedLimitAssist:
 
   @property
   def apply_confirm_speed_threshold(self) -> bool:
-    # below CST: always require user confirmation
-    if self.v_cruise_cluster_below_confirm_speed_threshold:
-      return True
-
-    # at/above CST:
-    # - new speed limit >= CST: auto change
-    # - new speed limit < CST: user confirmation required
-    return bool(self.speed_limit_final_last_conv < CONFIRM_SPEED_THRESHOLD[self.is_metric])
+    # Speed Limit Assist is a full automatic mode once enabled.
+    return False
 
   def get_current_acceleration_as_target(self) -> float:
     return self.a_ego
@@ -215,23 +260,46 @@ class SpeedLimitAssist:
 
   def _update_confirmed_state(self):
     if self._has_speed_limit:
-      if self.v_offset < LIMIT_SPEED_OFFSET_TH:
+      if self.pcm_op_long and self.v_offset < LIMIT_SPEED_OFFSET_TH:
         self.state = SpeedLimitAssistState.adapting
       else:
         self.state = SpeedLimitAssistState.active
+      self.manual_prompt_limit_conv = None
     else:
       self.state = SpeedLimitAssistState.pending
 
-  def _update_non_pcm_long_confirmed_state(self) -> bool:
-    if self.target_set_speed_confirmed:
+  def _manual_limit_confirmed(self) -> bool:
+    if (not self.pcm_op_long and self.set_speed_changed and self.set_speed_at_target and
+        time.monotonic() > self.manual_pre_prompt_button_release_until):
       return True
 
-    if self.state != SpeedLimitAssistState.preActive:
-      return False
+    if self.pcm_op_long and self._has_speed_limit and self.v_cruise_cluster_changed and self.target_set_speed_confirmed:
+      return True
 
     req_plus, req_minus = compare_cluster_target(self.v_cruise_cluster, self._speed_limit_final_last, self.is_metric)
-
+    if self.target_set_speed_confirmed or self.v_cruise_cluster_conv == self.speed_limit_final_last_conv:
+      req_plus = req_minus = True
     return self._get_button_release(req_plus, req_minus)
+
+  @property
+  def set_speed_moved_toward_target(self) -> bool:
+    previous_error = abs(self.prev_v_cruise_cluster_conv - self.target_set_speed_conv)
+    current_error = abs(self.v_cruise_cluster_conv - self.target_set_speed_conv)
+    return current_error < previous_error
+
+  def _prompt_for_manual_limit(self) -> bool:
+    speed_conv = CV.MS_TO_KPH if self.is_metric else CV.MS_TO_MPH
+    limit_conv = round(self._speed_limit * speed_conv)
+    if limit_conv <= 0 or limit_conv == self.manual_prompt_limit_conv:
+      return False
+
+    # Holds released before the prompt appeared cannot confirm this limit.
+    self._plus_hold = self._minus_hold = 0.
+    self.manual_prompt_limit_conv = limit_conv
+    self.manual_prompt_started_at = time.monotonic()
+    self.manual_prompt_started_frame = self.frame
+    self.manual_prompt_expiry = time.monotonic() + MANUAL_CONFIRM_TIMEOUT
+    return True
 
   def update_state_machine_pcm_op_long(self):
     self.long_engaged_timer = max(0, self.long_engaged_timer - 1)
@@ -239,63 +307,61 @@ class SpeedLimitAssist:
 
     # ACTIVE, ADAPTING, PENDING, PRE_ACTIVE, INACTIVE
     if self.state != SpeedLimitAssistState.disabled:
-      if not self.long_enabled or not self.enabled:
+      if not (self.long_enabled or self.long_override) or not self.enabled:
         self.state = SpeedLimitAssistState.disabled
 
       else:
         # ACTIVE
         if self.state == SpeedLimitAssistState.active:
-          if self.v_cruise_cluster_changed:
-            self.state = SpeedLimitAssistState.inactive
-          elif self.speed_limit_changed and self.apply_confirm_speed_threshold:
-            self.state = SpeedLimitAssistState.preActive
-            self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD[self.pcm_op_long] / DT_MDL)
+          if self.manual_cruise_override and self.manual_override_guard_timer <= 0:
+            prompt = self.speed_limit_changed and self._prompt_for_manual_limit()
+            self.state = SpeedLimitAssistState.preActive if prompt else SpeedLimitAssistState.inactive
+          elif self.speed_limit_changed:
+            self._update_confirmed_state()
           elif self._has_speed_limit and self.v_offset < LIMIT_SPEED_OFFSET_TH:
             self.state = SpeedLimitAssistState.adapting
 
         # ADAPTING
         elif self.state == SpeedLimitAssistState.adapting:
-          if self.v_cruise_cluster_changed:
-            self.state = SpeedLimitAssistState.inactive
-          elif self.speed_limit_changed and self.apply_confirm_speed_threshold:
-            self.state = SpeedLimitAssistState.preActive
-            self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD[self.pcm_op_long] / DT_MDL)
+          if self.manual_cruise_override and self.manual_override_guard_timer <= 0:
+            prompt = self.speed_limit_changed and self._prompt_for_manual_limit()
+            self.state = SpeedLimitAssistState.preActive if prompt else SpeedLimitAssistState.inactive
+          elif self.speed_limit_changed:
+            self._update_confirmed_state()
           elif self.v_offset >= LIMIT_SPEED_OFFSET_TH:
             self.state = SpeedLimitAssistState.active
 
         # PENDING
         elif self.state == SpeedLimitAssistState.pending:
-          if self.target_set_speed_confirmed:
+          if self.target_set_speed_confirmed or self._has_speed_limit:
             self._update_confirmed_state()
-          elif self.speed_limit_changed:
-            self.state = SpeedLimitAssistState.preActive
-            self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD[self.pcm_op_long] / DT_MDL)
 
         # PRE_ACTIVE
         elif self.state == SpeedLimitAssistState.preActive:
-          if self.target_set_speed_confirmed:
+          if time.monotonic() >= self.manual_prompt_expiry:
+            self.state = SpeedLimitAssistState.inactive
+          elif self._manual_limit_confirmed():
             self._update_confirmed_state()
-          elif self.pre_active_timer <= 0:
-            # Timeout - session ended
+          elif self.set_speed_changed and time.monotonic() <= self.manual_pre_prompt_button_release_until:
+            self.state = SpeedLimitAssistState.inactive
+          elif self.set_speed_changed and not self.set_speed_at_target and not self.set_speed_moved_toward_target:
             self.state = SpeedLimitAssistState.inactive
 
         # INACTIVE
         elif self.state == SpeedLimitAssistState.inactive:
-          pass
+          if self.speed_limit_changed and self._prompt_for_manual_limit():
+            self.state = SpeedLimitAssistState.preActive
 
     # DISABLED
     elif self.state == SpeedLimitAssistState.disabled:
       if self.long_enabled and self.enabled:
         # start or reset preActive timer if initially enabled or manual set speed change detected
-        if not self.long_enabled_prev or self.v_cruise_cluster_changed:
+        if not self.long_engaged_prev or self.v_cruise_cluster_changed:
           self.long_engaged_timer = int(DISABLED_GUARD_PERIOD / DT_MDL)
 
         elif self.long_engaged_timer <= 0:
-          if self.target_set_speed_confirmed:
+          if self._has_speed_limit:
             self._update_confirmed_state()
-          elif self._has_speed_limit:
-            self.state = SpeedLimitAssistState.preActive
-            self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD[self.pcm_op_long] / DT_MDL)
           else:
             self.state = SpeedLimitAssistState.pending
 
@@ -305,83 +371,58 @@ class SpeedLimitAssist:
     return enabled, active
 
   def update_state_machine_non_pcm_long(self):
+    # Auto: active, or pending until a speed limit is known.
+    # Manual: inactive. Only the driver selecting the target set speed returns to auto.
     self.long_engaged_timer = max(0, self.long_engaged_timer - 1)
-    self.pre_active_timer = max(0, self.pre_active_timer - 1)
 
-    # ACTIVE, ADAPTING, PENDING, PRE_ACTIVE, INACTIVE
-    if self.state != SpeedLimitAssistState.disabled:
-      if not self.long_enabled or not self.enabled:
-        self.state = SpeedLimitAssistState.disabled
+    # Pressing the gas is not a disengagement, keep the current mode.
+    engaged = self.long_enabled or self.long_override
 
-      else:
-        # ACTIVE
-        if self.state == SpeedLimitAssistState.active:
-          if self.v_cruise_cluster_changed:
-            self.state = SpeedLimitAssistState.inactive
-
-          elif self.speed_limit_changed and self.apply_confirm_speed_threshold:
-            self.state = SpeedLimitAssistState.preActive
-            self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD[self.pcm_op_long] / DT_MDL)
-
-        # PRE_ACTIVE
-        elif self.state == SpeedLimitAssistState.preActive:
-          if self._update_non_pcm_long_confirmed_state():
-            self.state = SpeedLimitAssistState.active
-          elif self.pre_active_timer <= 0:
-            # Timeout - session ended
-            self.state = SpeedLimitAssistState.inactive
-
-        # INACTIVE
-        elif self.state == SpeedLimitAssistState.inactive:
-          if self.speed_limit_changed:
-            self.state = SpeedLimitAssistState.preActive
-            self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD[self.pcm_op_long] / DT_MDL)
-          elif self._update_non_pcm_long_confirmed_state():
-            self.state = SpeedLimitAssistState.active
+    if not engaged or not self.enabled:
+      self.state = SpeedLimitAssistState.disabled
 
     # DISABLED
     elif self.state == SpeedLimitAssistState.disabled:
-      if self.long_enabled and self.enabled:
-        # start or reset preActive timer if initially enabled or manual set speed change detected
-        if not self.long_enabled_prev or self.v_cruise_cluster_changed:
-          self.long_engaged_timer = int(DISABLED_GUARD_PERIOD / DT_MDL)
+      # wait for the initial set speed to settle
+      if not self.long_engaged_prev or self.set_speed_changed:
+        self.long_engaged_timer = int(DISABLED_GUARD_PERIOD / DT_MDL)
+      elif self.long_engaged_timer <= 0:
+        self._update_confirmed_state()
 
-        elif self.long_engaged_timer <= 0:
-          if self._update_non_pcm_long_confirmed_state():
-            self.state = SpeedLimitAssistState.active
-          elif self._has_speed_limit:
-            self.state = SpeedLimitAssistState.preActive
-            self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD[self.pcm_op_long] / DT_MDL)
-          else:
-            self.state = SpeedLimitAssistState.inactive
+    # INACTIVE
+    elif self.state == SpeedLimitAssistState.inactive:
+      if self.set_speed_changed and self.set_speed_at_target:
+        self.state = SpeedLimitAssistState.active
+        self.manual_prompt_limit_conv = None
+      elif self.speed_limit_changed and self._prompt_for_manual_limit():
+        self.state = SpeedLimitAssistState.preActive
+
+    elif self.state == SpeedLimitAssistState.preActive:
+      if time.monotonic() >= self.manual_prompt_expiry:
+        self.state = SpeedLimitAssistState.inactive
+      elif self._manual_limit_confirmed():
+        self._update_confirmed_state()
+      elif self.set_speed_changed and time.monotonic() <= self.manual_pre_prompt_button_release_until:
+        self.state = SpeedLimitAssistState.inactive
+      elif self.set_speed_changed and not self.set_speed_at_target and not self.set_speed_moved_toward_target:
+        self.state = SpeedLimitAssistState.inactive
+
+    # ACTIVE, PENDING, and any state only used by PCM long
+    elif self.set_speed_changed and not self.set_speed_at_target and self.manual_override_guard_timer <= 0:
+      prompt = self.speed_limit_changed and self._prompt_for_manual_limit()
+      self.state = SpeedLimitAssistState.preActive if prompt else SpeedLimitAssistState.inactive
+    else:
+      self._update_confirmed_state()
 
     enabled = self.state in ENABLED_STATES
     active = self.state in ACTIVE_STATES
 
     return enabled, active
 
-  def update_events(self, events_sp: EventsSP) -> None:
-    if self.state == SpeedLimitAssistState.preActive:
-      events_sp.add(EventNameSP.speedLimitPreActive)
-
-    if self.state == SpeedLimitAssistState.pending and self._state_prev != SpeedLimitAssistState.pending:
-      events_sp.add(EventNameSP.speedLimitPending)
-
-    if self.is_active:
-      if self._state_prev not in ACTIVE_STATES:
-        self.update_active_event(events_sp)
-
-      # only notify if we acquire a valid speed limit
-      # do not check has_speed_limit here
-      elif self._speed_limit != self.speed_limit_prev:
-        if self.speed_limit_prev <= 0:
-          self.update_active_event(events_sp)
-        elif self.speed_limit_prev > 0 and self._speed_limit > 0:
-          self.update_active_event(events_sp)
-
   def update(self, long_enabled: bool, long_override: bool, v_ego: float, a_ego: float, v_cruise_cluster: float, speed_limit: float,
              speed_limit_final_last: float, has_speed_limit: bool, distance: float, events_sp: EventsSP) -> None:
     self.long_enabled = long_enabled
+    self.long_override = long_override
     self.v_ego = v_ego
     self.a_ego = a_ego
 
@@ -393,18 +434,47 @@ class SpeedLimitAssist:
     self.update_params()
     self.update_calculations(v_cruise_cluster)
 
-    self._state_prev = self.state
-    if self.pcm_op_long:
+    if self.state == SpeedLimitAssistState.preActive and self.speed_limit_changed:
+      self._prompt_for_manual_limit()
+
+    self.manual_override_guard_timer = max(0, self.manual_override_guard_timer - 1)
+
+    if self.state == SpeedLimitAssistState.preActive and self.manual_prompt_expiry <= 0.:
+      self._prompt_for_manual_limit()
+      if self.manual_prompt_expiry <= 0.:
+        self.manual_prompt_started_at = time.monotonic()
+        self.manual_prompt_expiry = time.monotonic() + MANUAL_CONFIRM_TIMEOUT
+
+    if self.long_enabled and not self.long_engaged_prev:
+      self.manual_prompt_limit_conv = None
+      self.manual_prompt_expiry = 0.
+      self.manual_override_guard_timer = int(DISABLED_GUARD_PERIOD / DT_MDL)
+
+    if (self.long_enabled and not self.long_engaged_prev and self.enabled and not long_override and
+        self.state == SpeedLimitAssistState.disabled and self._speed_limit > 0. and self._distance <= 0.):
+      # Accept a valid current zone once per engagement, without a button confirmation.
+      # A retained last limit or an upcoming limit must follow the ordinary state machine.
+      self._plus_hold = self._minus_hold = 0.
+      if self.pcm_op_long:
+        self._update_confirmed_state()
+      else:
+        self.state = SpeedLimitAssistState.active
+        self.manual_override_guard_timer = int(DISABLED_GUARD_PERIOD / DT_MDL)
+      self.is_enabled, self.is_active = True, True
+    elif self.pcm_op_long:
       self.is_enabled, self.is_active = self.update_state_machine_pcm_op_long()
     else:
       self.is_enabled, self.is_active = self.update_state_machine_non_pcm_long()
 
-    self.update_events(events_sp)
+    if self.state == SpeedLimitAssistState.preActive:
+      self._prompt_for_manual_limit()
+      events_sp.add(EventNameSP.speedLimitPreActive)
 
     # Update change tracking variables
-    self.speed_limit_prev = self._speed_limit
+    if self._speed_limit > 0.:
+      self.speed_limit_prev = self._speed_limit
     self.v_cruise_cluster_prev = self.v_cruise_cluster
-    self.long_enabled_prev = self.long_enabled
+    self.long_engaged_prev = self.long_enabled or self.long_override
     self.prev_target_set_speed_conv = self.target_set_speed_conv
     self.prev_v_cruise_cluster_conv = self.v_cruise_cluster_conv
     self.prev_speed_limit_final_last_conv = self.speed_limit_final_last_conv

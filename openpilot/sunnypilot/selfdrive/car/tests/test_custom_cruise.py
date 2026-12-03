@@ -1,3 +1,4 @@
+from openpilot.cereal import custom
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
 from openpilot.common.parameterized import parameterized, parameterized_class
@@ -7,6 +8,7 @@ from openpilot.selfdrive.car.tests.test_cruise_speed import TestVCruiseHelper
 
 ButtonEvent = car.CarState.ButtonEvent
 ButtonType = car.CarState.ButtonEvent.Type
+SpeedLimitAssistState = custom.LongitudinalPlanSP.SpeedLimit.AssistState
 
 
 # TODO: test pcmCruise and pcmCruiseSpeed
@@ -23,6 +25,41 @@ class TestCustomAccIncrements(TestVCruiseHelper):
     self.params.put("CustomAccShortPressIncrement", 1, block=True)
     self.params.put("CustomAccLongPressIncrement", 5, block=True)
     self.v_cruise_helper.read_custom_set_speed_params()
+
+  def test_slc_target_reapplies_after_reengagement_without_pcm_speed(self):
+    helper = self.v_cruise_helper
+    helper.CP.pcmCruise = True
+    helper.CP_SP.pcmCruiseSpeed = False
+    helper.v_cruise_kph = 60.
+    helper.sla_state = SpeedLimitAssistState.active
+    helper.prev_sla_state = SpeedLimitAssistState.active
+    helper.has_speed_limit = True
+    helper.speed_limit_final_last_kph = 80.
+    cs = car.CarState(cruiseState={"available": True})
+
+    helper.update_v_cruise(cs, enabled=False, is_metric=True)
+    helper.update_v_cruise(cs, enabled=True, is_metric=True)  # gated enable edge
+    helper.update_v_cruise(cs, enabled=True, is_metric=True)
+
+    assert helper.v_cruise_kph == 80.
+
+  def test_matching_limit_button_confirms_without_moving_cruise_speed(self):
+    helper = self.v_cruise_helper
+    helper.v_cruise_cluster_kph = 80.
+    helper.enable_button_timers[ButtonType.decelCruise] = 1
+    plan = custom.LongitudinalPlanSP.new_message()
+    plan.speedLimit.resolver.speedLimitValid = True
+    plan.speedLimit.resolver.speedLimitFinalLast = 80 * CV.KPH_TO_MS
+    plan.speedLimit.assist.state = SpeedLimitAssistState.preActive
+    helper.update_speed_limit_assist(True, plan)
+
+    assert not helper.update_speed_limit_assist_pre_active_confirmed(ButtonType.decelCruise)
+
+    helper.enable_button_timers[ButtonType.decelCruise] = 0
+    helper.v_cruise_cluster_kph = 80.
+    helper.speed_limit_final_last_kph = 80.
+    helper.sla_prompt_preheld_buttons.clear()
+    assert helper.update_speed_limit_assist_pre_active_confirmed(ButtonType.accelCruise)
 
   def press_button_short(self, button_type: car.CarState.ButtonEvent.Type) -> None:
     """Simulate a short button press (press + release)"""
@@ -146,3 +183,15 @@ class TestCustomAccIncrements(TestVCruiseHelper):
     initial_speed = self.v_cruise_helper.v_cruise_kph
     self.press_button_long(ButtonType.accelCruise)
     assert self.v_cruise_helper.v_cruise_kph == initial_speed + 10  # Should fallback to 10
+
+  def test_slc_set_speed_update_uses_displayed_final_target(self):
+    helper = self.v_cruise_helper
+    helper.has_speed_limit = True
+    helper.is_metric = True
+    helper.prev_speed_limit_final_last_kph = 80.1
+    helper.speed_limit_final_last_kph = 80.2
+    assert not helper.update_speed_limit_final_last_changed
+
+    # The final target includes any configured offset.
+    helper.speed_limit_final_last_kph = 81.2
+    assert helper.update_speed_limit_final_last_changed

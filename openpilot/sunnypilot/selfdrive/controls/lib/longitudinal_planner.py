@@ -50,14 +50,17 @@ class LongitudinalPlannerSP:
     v_cruise_cluster_kph = min(CS.vCruiseCluster, V_CRUISE_MAX)
     v_cruise_cluster = v_cruise_cluster_kph * CV.KPH_TO_MS
 
-    long_enabled = sm['carControl'].enabled
+    long_enabled = (sm['carControl'].longActive if self.openpilot_longitudinal else
+                    sm['carControl'].enabled and CS.cruiseState.enabled)
     long_override = sm['carControl'].cruiseControl.override
 
     # Smart Cruise Control
-    self.scc.update(sm, long_enabled, long_override, v_ego, a_ego, v_cruise)
+    self.scc.update(sm, long_enabled or long_override, long_override, v_ego, a_ego, v_cruise)
 
     # Speed Limit Resolver
-    self.resolver.update(v_ego, sm)
+    current_only = self.sla.enabled and long_enabled and not self.sla.long_engaged_prev and not long_override
+    hold_lower_limit = self.sla.is_active and not long_override and v_ego > self.sla._speed_limit_final_last
+    self.resolver.update(v_ego, sm, current_only=current_only, hold_lower_limit=hold_lower_limit)
 
     # Speed Limit Assist
     has_speed_limit = self.resolver.speed_limit_valid or self.resolver.speed_limit_last_valid

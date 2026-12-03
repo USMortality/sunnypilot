@@ -3,7 +3,7 @@ import numpy as np
 
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
-from openpilot.sunnypilot.selfdrive.car.cruise_ext import VCruiseHelperSP
+from openpilot.sunnypilot.selfdrive.car.cruise_ext import SpeedLimitAssistState, VCruiseHelperSP
 
 
 # WARNING: this value was determined based on the model's training distribution,
@@ -48,6 +48,10 @@ class VCruiseHelper(VCruiseHelperSP):
     self.get_minimum_set_speed(is_metric)
 
     _enabled = self.update_enabled_state(CS, enabled)
+    if not _enabled:
+      # A disengaged interval must break the remembered SLC-active edge so
+      # re-engagement reapplies the current target on pcmCruise/non-speed cars.
+      self.prev_sla_state = SpeedLimitAssistState.disabled
 
     if CS.cruiseState.available:
       if not self.CP.pcmCruise or (not self.CP_SP.pcmCruiseSpeed and _enabled):
