@@ -88,6 +88,7 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
 
   def initialize_active_state(self, initialize_v_cruise):
     self.sla.state = SpeedLimitAssistState.active
+    self.sla.long_engaged_prev = True
     self.sla.v_cruise_cluster = initialize_v_cruise
     self.sla.v_cruise_cluster_prev = initialize_v_cruise
     self.sla.prev_v_cruise_cluster_conv = round(initialize_v_cruise * self.speed_conv)
@@ -123,11 +124,11 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
       self.sla.update(True, False, SPEED_LIMITS['city'], 0, SPEED_LIMITS['highway'], SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
     assert self.sla.state == SpeedLimitAssistState.disabled
 
-  def test_transition_disabled_to_preactive(self):
+  def test_transition_disabled_to_active_without_confirmation(self):
     for _ in range(int(3. / DT_MDL)):
       self.sla.update(True, False, SPEED_LIMITS['city'], 0, SPEED_LIMITS['highway'], SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
-    assert self.sla.state == SpeedLimitAssistState.preActive
-    assert self.sla.is_enabled and not self.sla.is_active
+    assert self.sla.state == SpeedLimitAssistState.active
+    assert self.sla.is_enabled and self.sla.is_active
 
   def test_transition_disabled_to_pending_no_speed_limit_not_max_initial_set_speed(self):
     for _ in range(int(3. / DT_MDL)):
@@ -143,18 +144,15 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
     assert self.sla.is_enabled and self.sla.is_active
     assert self.sla.output_v_target == SPEED_LIMITS['highway']
 
-  def test_preactive_timeout_to_inactive(self):
+  def test_preactive_waits_for_manual_confirmation(self):
     self.sla.state = SpeedLimitAssistState.preActive
     self.sla.update(True, False, SPEED_LIMITS['city'], 0, SPEED_LIMITS['highway'], SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.preActive
 
-    for _ in range(int(PRE_ACTIVE_GUARD_PERIOD[self.sla.pcm_op_long] / DT_MDL)):
-      self.sla.update(True, False, SPEED_LIMITS['city'], 0, SPEED_LIMITS['highway'], SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
-    assert self.sla.state == SpeedLimitAssistState.inactive
-
-  def test_preactive_to_pending_no_speed_limit(self):
+  def test_preactive_waits_through_limit_dropout(self):
     self.sla.state = SpeedLimitAssistState.preActive
     self.sla.update(True, False, SPEED_LIMITS['highway'], 0, self.pcm_long_max_set_speed, 0, 0, False, 0, self.events_sp)
-    assert self.sla.state == SpeedLimitAssistState.pending
+    assert self.sla.state == SpeedLimitAssistState.preActive
     assert self.sla.is_enabled and not self.sla.is_active
 
   def test_pending_to_active_when_speed_limit_available(self):
@@ -193,13 +191,247 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
     assert self.sla.state == SpeedLimitAssistState.active
 
   def test_manual_cruise_change_detection(self):
-    self.sla.state = SpeedLimitAssistState.active
     expected_cruise = SPEED_LIMITS['highway']
-    self.sla.v_cruise_cluster_prev = expected_cruise
+    self.initialize_active_state(expected_cruise)
+    self.sla.speed_limit_prev = SPEED_LIMITS['city']
 
     different_cruise = SPEED_LIMITS['highway'] + 5
     self.sla.update(True, False, SPEED_LIMITS['city'], 0, different_cruise, SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
     assert self.sla.state == SpeedLimitAssistState.inactive
+
+    # Keep the driver's set speed until a distinct limit asks for confirmation.
+    for _ in range(100):
+      self.sla.update(True, False, SPEED_LIMITS['city'], 0, different_cruise, SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.inactive
+
+    self.events_sp.clear()
+    self.sla.update(True, False, SPEED_LIMITS['city'], 0, different_cruise, SPEED_LIMITS['highway'], SPEED_LIMITS['highway'], True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.preActive
+    assert custom.OnroadEventSP.EventName.speedLimitPreActive in self.events_sp.events
+
+    self.events_sp.clear()
+    self.sla.update(True, False, SPEED_LIMITS['city'], 0, different_cruise, SPEED_LIMITS['highway'], SPEED_LIMITS['highway'], True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.preActive
+    assert custom.OnroadEventSP.EventName.speedLimitPreActive in self.events_sp.events
+
+  def test_pcm_required_max_set_speed_is_not_a_manual_override(self):
+    self.sla.pcm_op_long = True
+    self.initialize_active_state(70 * CV.MPH_TO_MS)
+    self.sla.speed_limit_prev = 50 * CV.MPH_TO_MS
+    self.sla.long_engaged_prev = True
+
+    self.sla.update(True, False, 50 * CV.MPH_TO_MS, 0, 75 * CV.MPH_TO_MS,
+                    50 * CV.MPH_TO_MS, 50 * CV.MPH_TO_MS, True, 0, self.events_sp)
+    assert self.sla.state in ACTIVE_STATES
+
+    assert self.sla.target_set_speed_conv == 80
+    self.sla.update(True, False, 50 * CV.MPH_TO_MS, 0, 80 * CV.MPH_TO_MS,
+                    50 * CV.MPH_TO_MS, 50 * CV.MPH_TO_MS, True, 0, self.events_sp)
+    assert self.sla.state in ACTIVE_STATES
+
+  def test_button_confirms_when_cluster_speed_already_matches_limit(self):
+    self.sla.pcm_op_long = False
+    self.sla.state = SpeedLimitAssistState.preActive
+    self.sla._has_speed_limit = True
+    self.sla._speed_limit_final_last = 90 * CV.KPH_TO_MS
+    self.sla.speed_limit_final_last_conv = 90
+    self.sla.target_set_speed_conv = 90
+    self.sla.v_cruise_cluster = 90 * CV.KPH_TO_MS
+    self.sla.v_cruise_cluster_conv = 90
+    self.sla.prev_v_cruise_cluster_conv = 90
+    self.sla.v_cruise_cluster_prev = self.sla.v_cruise_cluster
+    self.sla._plus_hold = time.monotonic() + 0.4
+
+    assert self.sla._manual_limit_confirmed()
+
+  @parameterized.expand([True, False], names=["pcm_op_long"])
+  def test_manual_override_survives_temporary_limit_dropout(self, pcm_op_long):
+    self.sla.pcm_op_long = pcm_op_long
+    self.initialize_active_state(SPEED_LIMITS['highway'])
+    self.sla.speed_limit_prev = SPEED_LIMITS['city']
+    manual_speed = SPEED_LIMITS['highway'] + 5.
+
+    self.sla.update(True, False, SPEED_LIMITS['city'], 0, manual_speed,
+                    SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.inactive
+
+    self.sla.update(True, False, SPEED_LIMITS['city'], 0, manual_speed,
+                    0., SPEED_LIMITS['city'], True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.inactive
+    assert self.sla.speed_limit_prev == SPEED_LIMITS['city']
+    if not pcm_op_long:
+      assert self.sla.output_v_target == V_CRUISE_UNSET
+
+    self.sla.update(True, False, SPEED_LIMITS['city'], 0, manual_speed,
+                    SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.inactive
+
+  @parameterized.expand([True, False], names=["pcm_op_long"])
+  def test_sla_target_set_speed_change_is_not_manual_override(self, pcm_op_long):
+    self.sla.pcm_op_long = pcm_op_long
+    self.initialize_active_state(SPEED_LIMITS['city'])
+    self.sla.speed_limit_prev = SPEED_LIMITS['city']
+
+    # Apply a new target while the cluster still has its previous set speed.
+    self.sla.update(True, False, SPEED_LIMITS['city'], 0, SPEED_LIMITS['city'],
+                    SPEED_LIMITS['highway'], SPEED_LIMITS['highway'], True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.active
+
+    # The controller's next-frame set-speed update must not disable SLC.
+    self.sla.update(True, False, SPEED_LIMITS['city'], 0, SPEED_LIMITS['highway'],
+                    SPEED_LIMITS['highway'], SPEED_LIMITS['highway'], True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.active
+
+  @parameterized.expand([True, False], names=["pcm_op_long"])
+  def test_percentage_offset_rounding_does_not_look_like_override(self, pcm_op_long):
+    self.sla.pcm_op_long = pcm_op_long
+    limit = 25 * CV.MPH_TO_MS
+    target = limit * 1.10  # 25 mph + 10% = 27.5 mph; the cluster rounds to 28.
+    self.initialize_active_state(limit)
+    self.sla.speed_limit_prev = limit
+
+    # Non-PCM cruise writes the target rounded to 0.1 km/h (44.3 km/h).
+    self.sla.update(True, False, target, 0, 44.3 * CV.KPH_TO_MS,
+                    limit, target, True, 0, self.events_sp)
+
+    assert self.sla.state == SpeedLimitAssistState.active
+
+  @parameterized.expand([True, False], names=["pcm_op_long"])
+  def test_one_unit_button_change_after_limit_change_is_override(self, pcm_op_long):
+    self.sla.pcm_op_long = pcm_op_long
+    old_limit = 40 * CV.MPH_TO_MS
+    new_limit = 50 * CV.MPH_TO_MS
+    self.initialize_active_state(old_limit)
+    self.sla.speed_limit_prev = old_limit
+
+    # Apply the changed limit and its corresponding set speed.
+    self.sla.update(True, False, new_limit, 0, new_limit,
+                    new_limit, new_limit, True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.active
+
+    # A one mph button press after that must still be treated as manual.
+    self.sla.update(True, False, new_limit, 0, 51 * CV.MPH_TO_MS,
+                    new_limit, new_limit, True, 0, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.inactive
+
+  def _non_pcm_update(self, set_speed_kph, limit_kph, long_enabled=True, long_override=False):
+    limit = limit_kph * CV.KPH_TO_MS
+    self.sla.update(long_enabled, long_override, 50 * CV.KPH_TO_MS, 0, set_speed_kph * CV.KPH_TO_MS,
+                    limit, limit, limit > 0, 0, self.events_sp)
+    return self.sla.state
+
+  def _non_pcm_engage(self, set_speed_kph, limit_kph):
+    self.sla.pcm_op_long = False
+    self.params.put_bool("IsMetric", True, block=True)
+    self.sla.is_metric = True
+    self.sla.v_cruise_cluster_prev = set_speed_kph * CV.KPH_TO_MS
+    for _ in range(int(1. / DT_MDL)):
+      self._non_pcm_update(set_speed_kph, limit_kph)
+
+  def test_non_pcm_manual_prompts_once_per_distinct_limit(self):
+    self._non_pcm_engage(100, 100)
+    assert self.sla.state == SpeedLimitAssistState.active
+
+    assert self._non_pcm_update(101, 100) == SpeedLimitAssistState.inactive
+    self.events_sp.clear()
+
+    assert self._non_pcm_update(101, 90) == SpeedLimitAssistState.preActive
+    assert self.sla.output_v_target == V_CRUISE_UNSET
+    assert custom.OnroadEventSP.EventName.speedLimitPreActive in self.events_sp.events
+    self.events_sp.clear()
+
+    assert self._non_pcm_update(101, 90) == SpeedLimitAssistState.preActive
+    assert custom.OnroadEventSP.EventName.speedLimitPreActive in self.events_sp.events
+    assert self.sla.manual_prompt_expiry > time.monotonic()
+
+    # A previous button hold cannot confirm a prompt that appears afterward.
+    self.sla._minus_hold = time.monotonic() + 0.4
+    assert self._non_pcm_update(101, 80) == SpeedLimitAssistState.preActive
+    assert self.sla._minus_hold == 0.
+
+    # Moving away from the requested value cancels the prompt and keeps the manual speed.
+    assert self._non_pcm_update(110, 80) == SpeedLimitAssistState.inactive
+    assert self.sla.output_v_target == V_CRUISE_UNSET
+
+    # A later distinct limit prompts again; selecting its exact target returns to auto.
+    assert self._non_pcm_update(110, 70) == SpeedLimitAssistState.preActive
+    assert self._non_pcm_update(70, 70) == SpeedLimitAssistState.active
+
+  def test_non_pcm_manual_prompt_expires(self):
+    self._non_pcm_engage(100, 100)
+    self._non_pcm_update(101, 100)
+    assert self._non_pcm_update(101, 90) == SpeedLimitAssistState.preActive
+    self.sla.manual_prompt_expiry = time.monotonic() - 0.1
+
+    assert self._non_pcm_update(101, 90) == SpeedLimitAssistState.inactive
+    # A late directional press after expiry does not re-enable auto.
+    self.sla._minus_hold = time.monotonic() + 0.4
+    assert self._non_pcm_update(101, 90) == SpeedLimitAssistState.inactive
+
+  @parameterized.expand([True, False], names=["long_override"])
+  def test_pcm_gas_override_preserves_slc_state(self, was_active):
+    self.initialize_active_state(SPEED_LIMITS['city'])
+    self.sla.speed_limit_prev = SPEED_LIMITS['city']
+    self.sla.state = SpeedLimitAssistState.active if was_active else SpeedLimitAssistState.inactive
+
+    self.sla.update(False, True, SPEED_LIMITS['city'], 0, SPEED_LIMITS['city'],
+                    SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
+    expected = SpeedLimitAssistState.active if was_active else SpeedLimitAssistState.inactive
+    assert self.sla.state == expected
+
+  def test_non_pcm_gas_override_keeps_lower_limit_target(self):
+    self._non_pcm_engage(100, 100)
+    assert self._non_pcm_update(100, 90, long_enabled=False, long_override=True) == SpeedLimitAssistState.active
+    assert self.sla.output_v_target == 90 * CV.KPH_TO_MS
+    assert self._non_pcm_update(90, 90, long_enabled=True, long_override=False) == SpeedLimitAssistState.active
+    assert self.sla.output_v_target == 90 * CV.KPH_TO_MS
+
+  def test_late_set_speed_report_does_not_leave_auto(self):
+    self._non_pcm_engage(100, 100)
+    assert self.sla.state == SpeedLimitAssistState.active
+    self.sla.manual_override_guard_timer = 5
+    assert self._non_pcm_update(101, 100) == SpeedLimitAssistState.active
+
+  def test_non_pcm_gas_press_keeps_mode(self):
+    self._non_pcm_engage(100, 100)
+    self._non_pcm_update(90, 100)
+    for long_enabled in (False, False, True, True):
+      assert self._non_pcm_update(90, 100, long_enabled, not long_enabled) == SpeedLimitAssistState.inactive
+
+    # a real disengagement starts over in auto
+    assert self._non_pcm_update(90, 100, False) == SpeedLimitAssistState.disabled
+    assert self._non_pcm_update(90, 100) == SpeedLimitAssistState.active
+
+  def test_non_pcm_waits_for_first_limit(self):
+    self._non_pcm_engage(60, 0)
+    assert self.sla.state == SpeedLimitAssistState.pending
+    assert self._non_pcm_update(60, 50) == SpeedLimitAssistState.active
+    assert self._non_pcm_update(50, 50) == SpeedLimitAssistState.active
+
+  def test_non_pcm_clipped_target_is_not_manual(self):
+    self._non_pcm_engage(130, 130)
+    assert self._non_pcm_update(130, 160) == SpeedLimitAssistState.active
+    assert self._non_pcm_update(145, 160) == SpeedLimitAssistState.active
+
+  def test_non_pcm_adapting_state_recovers_to_active(self):
+    self.sla.pcm_op_long = False
+    self.sla.state = SpeedLimitAssistState.adapting
+    self.sla.v_cruise_cluster_prev = self.pcm_long_max_set_speed
+    self.sla.prev_v_cruise_cluster_conv = round(self.pcm_long_max_set_speed * self.speed_conv)
+    self.sla.speed_limit_prev = SPEED_LIMITS['city']
+
+    self.sla.update(True, False, SPEED_LIMITS['city'], 0, self.pcm_long_max_set_speed,
+                    SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 100, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.active
+
+  def test_non_pcm_lower_limit_stays_active(self):
+    self.sla.pcm_op_long = False
+    self.initialize_active_state(self.pcm_long_max_set_speed)
+    self.sla.speed_limit_prev = SPEED_LIMITS['highway']
+
+    self.sla.update(True, False, SPEED_LIMITS['freeway'], 0, self.pcm_long_max_set_speed,
+                    SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 100, self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.active
 
   # TODO-SP: test lower CST cases
   def test_rapid_speed_limit_changes(self):
@@ -209,6 +441,36 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
     for _, speed_limit in enumerate(speed_limits):
       self.sla.update(True, False, speed_limit, 0, self.pcm_long_max_set_speed, speed_limit, speed_limit, True, 0, self.events_sp)
     assert self.sla.state in ACTIVE_STATES
+
+  def test_same_displayed_speed_limit_does_not_trigger_change_event(self):
+    current_limit = 80 * CV.MPH_TO_MS
+    self.initialize_active_state(self.pcm_long_max_set_speed)
+    self.sla.speed_limit_prev = current_limit
+    self.sla._state_prev = SpeedLimitAssistState.active
+    self.sla.is_active = True
+
+    self.sla.update(True, False, current_limit, 0, self.pcm_long_max_set_speed,
+                    current_limit + 0.1 * CV.MPH_TO_MS, current_limit + 0.1 * CV.MPH_TO_MS,
+                    True, 0, self.events_sp)
+
+    assert self.sla.state == SpeedLimitAssistState.active
+    assert custom.OnroadEventSP.EventName.speedLimitActive not in self.events_sp.events
+
+  def test_sub_unit_limit_fluctuation_across_rounding_boundary_is_ignored(self):
+    self.sla.is_metric = True
+    self.speed_conv = CV.MS_TO_KPH
+    self.initialize_active_state(self.pcm_long_max_set_speed)
+    current_limit = 80.47 * CV.KPH_TO_MS
+    next_limit = 80.53 * CV.KPH_TO_MS
+    self.sla.speed_limit_prev = current_limit
+    self.sla._state_prev = SpeedLimitAssistState.active
+    self.sla.is_active = True
+
+    self.sla.update(True, False, current_limit, 0, self.pcm_long_max_set_speed,
+                    next_limit, next_limit, True, 0, self.events_sp)
+
+    assert self.sla.state == SpeedLimitAssistState.active
+    assert custom.OnroadEventSP.EventName.speedLimitActive not in self.events_sp.events
 
   def test_invalid_speed_limits_handling(self):
     self.initialize_active_state(self.pcm_long_max_set_speed)
@@ -299,6 +561,7 @@ class TestButtonStateTrackerSLAIntegration(OpenpilotTestCase):
   def _run_ctrl_frames(self, frames: list[car.CarState]) -> None:
     for cs in frames:
       self.tracker.update(cs)
+      self.sla.update_buttons(self.tracker.release_toggle, self.tracker.pressed)
 
   def test_button_confirm_via_tracker(self) -> None:
     self._run_ctrl_frames([
@@ -311,7 +574,49 @@ class TestButtonStateTrackerSLAIntegration(OpenpilotTestCase):
     self.sla.update_buttons(self.tracker.release_toggle)
     assert self.sla._get_button_release(req_plus=True, req_minus=False)
 
+  def test_press_started_before_prompt_cannot_confirm(self) -> None:
+    self.sla.pcm_op_long = False
+    self.sla.state = SpeedLimitAssistState.inactive
+    self.sla._has_speed_limit = True
+    self.sla._speed_limit = 80 * CV.MPH_TO_MS
+    button_bit = 1 << ButtonType.accelCruise
+    self.sla.update_buttons(0, button_bit)
+    assert self.sla._prompt_for_manual_limit()
+    self.sla.state = SpeedLimitAssistState.preActive
+    self.sla._speed_limit_final_last = 80 * CV.MPH_TO_MS
+    self.sla.v_cruise_cluster_prev = 79 * CV.MPH_TO_MS
+    self.sla.v_cruise_cluster = 80 * CV.MPH_TO_MS
+    self.sla.v_cruise_cluster_conv = 80
+    self.sla.speed_limit_final_last_conv = 80
+    self.sla.target_set_speed_conv = 80
+    self.sla.update_buttons(button_bit, 0)
+    assert not self.sla._get_button_release(req_plus=True, req_minus=False)
+    assert not self.sla._manual_limit_confirmed()
+
+  def test_press_after_prompt_can_confirm(self) -> None:
+    self.sla.manual_prompt_started_at = time.monotonic()
+    self._run_ctrl_frames([
+      self._make_cs([ButtonEvent(type=ButtonType.accelCruise, pressed=True)]),
+      self._make_cs([ButtonEvent(type=ButtonType.accelCruise, pressed=False)]),
+    ])
+    assert self.sla._get_button_release(req_plus=True, req_minus=False)
+
+  def test_short_tap_between_planner_polls_can_confirm(self) -> None:
+    self.sla.state = SpeedLimitAssistState.preActive
+    self.sla.manual_prompt_started_at = time.monotonic()
+    self.sla.manual_prompt_started_frame = -2
+    for cs in [
+      self._make_cs([ButtonEvent(type=ButtonType.accelCruise, pressed=True)]),
+      self._make_cs([ButtonEvent(type=ButtonType.accelCruise, pressed=False)]),
+    ]:
+      self.tracker.update(cs)
+    # Simulate plannerd missing both sampled pressed states but observing the release toggle.
+    self.sla.update_buttons(self.tracker.release_toggle, self.tracker.pressed)
+    assert self.sla._get_button_release(req_plus=True, req_minus=False)
+
   def test_rapid_press_release_between_polls(self) -> None:
+    self.sla.state = SpeedLimitAssistState.preActive
+    self.sla.manual_prompt_started_at = time.monotonic()
     self.sla.update_buttons(self.tracker.release_toggle)
 
     self._run_ctrl_frames([
@@ -325,6 +630,8 @@ class TestButtonStateTrackerSLAIntegration(OpenpilotTestCase):
     assert self.sla._get_button_release(req_plus=False, req_minus=True)
 
   def test_multiple_releases_between_polls(self) -> None:
+    self.sla.state = SpeedLimitAssistState.preActive
+    self.sla.manual_prompt_started_at = time.monotonic()
     self.sla.update_buttons(self.tracker.release_toggle)
 
     self._run_ctrl_frames([
