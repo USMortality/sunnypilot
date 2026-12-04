@@ -178,7 +178,17 @@ class VCruiseHelper(VCruiseHelperSP):
     if self.CP.pcmCruise:
       return
 
-    if any(b.type in (ButtonType.accelCruise, ButtonType.resumeCruise) for b in CS.buttonEvents) and self.v_cruise_initialized:
+    pressed_buttons = {b.type.raw for b in CS.buttonEvents}
+
+    # SET while disengaged engages at the driver's current speed, without
+    # rounding to the normal cruise increment or using the configured startup speed.
+    if any(button in pressed_buttons for button in (ButtonType.decelCruise, ButtonType.setCruise)):
+      self.v_cruise_kph = np.clip(CS.vEgo * CV.MS_TO_KPH, self.v_cruise_min, V_CRUISE_MAX)
+    elif ButtonType.accelCruise in pressed_buttons and self.speed_limit_assist_enabled and self.has_speed_limit:
+      # ACCEL while disengaged selects the current SLC target. RESUME remains
+      # the explicit control for restoring the previous cruise set speed.
+      self.v_cruise_kph = np.clip(round(self.speed_limit_final_last_kph, 1), self.v_cruise_min, V_CRUISE_MAX)
+    elif any(button in pressed_buttons for button in (ButtonType.accelCruise, ButtonType.resumeCruise)) and self.v_cruise_initialized:
       self.v_cruise_kph = self.v_cruise_kph_last
     else:
       self.v_cruise_kph = int(round(np.clip(max(CS.vEgo * CV.MS_TO_KPH, initial_speed), V_CRUISE_INITIAL, V_CRUISE_MAX)))

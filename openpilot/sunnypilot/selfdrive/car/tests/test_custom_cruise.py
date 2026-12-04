@@ -61,6 +61,25 @@ class TestCustomAccIncrements(TestVCruiseHelper):
     helper.sla_prompt_preheld_buttons.clear()
     assert helper.update_speed_limit_assist_pre_active_confirmed(ButtonType.accelCruise)
 
+  def test_disengaged_buttons_select_resume_slc_target_or_current_speed(self):
+    helper = self.v_cruise_helper
+    helper.v_cruise_min = 8.
+    helper.v_cruise_kph = helper.v_cruise_kph_last = 110.
+    helper.has_speed_limit = True
+    helper.speed_limit_final_last_kph = 80.
+    helper.params.put("SpeedLimitMode", 4, block=True)
+
+    def initialize_with(button_type):
+      cs = car.CarState(vEgo=63.4 * CV.KPH_TO_MS)
+      cs.buttonEvents = [ButtonEvent(type=button_type, pressed=False)]
+      helper.initialize_v_cruise(cs, V_CRUISE_INITIAL)
+      return helper.v_cruise_kph
+
+    assert initialize_with(ButtonType.resumeCruise) == 110.
+    assert initialize_with(ButtonType.accelCruise) == 80.
+    assert abs(initialize_with(ButtonType.decelCruise) - 63.4) < 1e-4
+    assert abs(initialize_with(ButtonType.setCruise) - 63.4) < 1e-4
+
   def press_button_short(self, button_type: car.CarState.ButtonEvent.Type) -> None:
     """Simulate a short button press (press + release)"""
     CS = car.CarState(cruiseState={"available": True})

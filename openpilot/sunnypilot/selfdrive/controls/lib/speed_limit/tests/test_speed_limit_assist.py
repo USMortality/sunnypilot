@@ -59,6 +59,50 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
     self.pcm_long_max_set_speed = PCM_LONG_REQUIRED_MAX_SET_SPEED[self.sla.is_metric][1]  # use 80 MPH for now
     self.speed_conv = CV.MS_TO_KPH if self.sla.is_metric else CV.MS_TO_MPH
 
+  @parameterized.expand([
+    (button_type, gas_override, mode)
+    for button_type in (ButtonType.decelCruise, ButtonType.setCruise, ButtonType.resumeCruise)
+    for gas_override in (False, True)
+    for mode in (Mode.assist, Mode.auto)
+  ])
+  def test_set_or_resume_engagement_holds_manual_speed_with_known_limit(self, button_type, gas_override, mode):
+    self.sla.CP.pcmCruise = False
+    self.sla.pcm_op_long = False
+    self.params.put("SpeedLimitMode", int(mode), block=True)
+    button_bit = 1 << button_type
+    # Model a short press that starts and ends between planner ticks. The release
+    # toggle preserves it even though buttons_pressed is clear at the next tick.
+    self.sla.update_buttons(button_bit, buttons_pressed=0)
+    long_enabled, long_override = (False, True) if gas_override else (True, False)
+    self.sla.update(long_enabled, long_override, 63.4 * CV.KPH_TO_MS, 0., 63.4 * CV.KPH_TO_MS,
+                    SPEED_LIMITS['highway'], SPEED_LIMITS['highway'], True, 0., self.events_sp)
+
+    assert self.sla.state == SpeedLimitAssistState.inactive
+    assert not self.sla.is_active
+
+    if gas_override:
+      self.sla.update(True, False, 63.4 * CV.KPH_TO_MS, 0., 63.4 * CV.KPH_TO_MS,
+                      SPEED_LIMITS['highway'], SPEED_LIMITS['highway'], True, 0., self.events_sp)
+      assert self.sla.state == SpeedLimitAssistState.inactive
+      assert not self.sla.is_active
+
+  def test_resume_on_gas_does_not_disable_already_active_slc(self):
+    self.sla.CP.pcmCruise = False
+    self.sla.pcm_op_long = False
+    self.initialize_active_state(SPEED_LIMITS['highway'])
+
+    resume_bit = 1 << ButtonType.resumeCruise
+    # Gas override makes long_enabled false while SLC remains engaged.
+    self.sla.update_buttons(resume_bit, buttons_pressed=0)
+    self.sla.update(False, True, SPEED_LIMITS['city'], 0., SPEED_LIMITS['highway'],
+                    SPEED_LIMITS['highway'], SPEED_LIMITS['highway'], True, 0., self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.active
+
+    # Returning from gas override must leave SLC active as well.
+    self.sla.update(True, False, SPEED_LIMITS['city'], 0., SPEED_LIMITS['highway'],
+                    SPEED_LIMITS['highway'], SPEED_LIMITS['highway'], True, 0., self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.active
+
   def teardown_method(self):
     self.reset_state()
 

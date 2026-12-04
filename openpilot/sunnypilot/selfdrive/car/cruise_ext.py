@@ -133,7 +133,7 @@ class VCruiseHelperSP:
 
   @property
   def speed_limit_assist_enabled(self) -> bool:
-    return self.params.get("SpeedLimitMode", return_default=True) == SpeedLimitMode.assist
+    return self.params.get("SpeedLimitMode", return_default=True) in (SpeedLimitMode.assist, SpeedLimitMode.auto)
 
   @property
   def update_speed_limit_final_last_changed(self) -> bool:

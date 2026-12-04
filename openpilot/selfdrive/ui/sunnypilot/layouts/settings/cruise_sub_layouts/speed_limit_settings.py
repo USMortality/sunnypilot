@@ -19,14 +19,15 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.network import NavButton
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
-SPEED_LIMIT_MODE_BUTTONS = [tr("Off"), tr("Info"), tr("Warning"), tr("Assist")]
+SPEED_LIMIT_MODE_BUTTONS = [tr("Off"), tr("Info"), tr("Warning"), tr("Assist"), tr("Auto")]
 SPEED_LIMIT_OFFSET_TYPE_BUTTONS = [tr("None"), tr("Fixed"), tr("%")]
 
 SPEED_LIMIT_MODE_DESCRIPTIONS = [
   tr("Off: Disables the Speed Limit functions."),
   tr("Information: Displays the current road's speed limit."),
   tr("Warning: Provides a warning when exceeding the current road's speed limit."),
-  tr("Assist: Adjusts the vehicle's cruise speed based on the current road's speed limit when operating the +/- buttons."),
+  tr("Assist: Automatically follows speed limits. After a manual speed change, confirm each new limit to resume SLC."),
+  tr("Auto: Automatically accepts new speed limits. A manual speed change pauses SLC until you select the speed limit again."),
 ]
 
 SPEED_LIMIT_OFFSET_DESCRIPTIONS = [
@@ -139,7 +140,7 @@ class SpeedLimitSettingsLayout(Widget):
       sla_always_disallow = brand == "rivian"
       sla_available = (has_long or has_icbm) and not sla_disallow_in_release and not sla_always_disallow
 
-      if not sla_available and speed_limit_mode_param == int(SpeedLimitMode.assist):
+      if not sla_available and speed_limit_mode_param in (int(SpeedLimitMode.assist), int(SpeedLimitMode.auto)):
         ui_state.params.put("SpeedLimitMode", int(SpeedLimitMode.warning))
 
     else:
