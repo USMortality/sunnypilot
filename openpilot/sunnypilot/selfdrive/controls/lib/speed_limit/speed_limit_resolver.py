@@ -13,7 +13,9 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import (
+  LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC, LOOKAHEAD_FACTOR_SCALE, LOOKAHEAD_FACTOR_MAX,
+)
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.unlimited import is_unlimited_car_limit, UNLIMITED_TARGET_MS
 
@@ -21,10 +23,6 @@ SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
 
 ALL_SOURCES = tuple(SpeedLimitSource.schema.enumerants.values())
 SPEED_LIMIT_TARGET_JITTER_HOLD_PERIOD = 1.0
-LOOKAHEAD_FACTOR_SCALE = 100
-LOOKAHEAD_FACTOR_MAX = 1000
-
-
 class SpeedLimitResolver:
   limit_solutions: dict[custom.LongitudinalPlanSP.SpeedLimit.Source, float]
   distance_solutions: dict[custom.LongitudinalPlanSP.SpeedLimit.Source, float]
@@ -214,6 +212,7 @@ class SpeedLimitResolver:
         self.map_limit_unlimited = self.map_ahead_unlimited
     elif higher_limit_ahead:
       # Start adapting toward a higher map limit before reaching its boundary.
+      # There is no braking-distance trigger for a speed increase.
       lookahead_distance = speed_limit * CV.MS_TO_KPH * self.lookahead_speed_factor_up
       if distance_to_speed_limit_ahead <= lookahead_distance:
         self.limit_solutions[SpeedLimitSource.map] = next_speed_limit

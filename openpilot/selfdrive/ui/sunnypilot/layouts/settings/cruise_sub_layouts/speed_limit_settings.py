@@ -12,6 +12,7 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_sub_layouts.speed
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import OffsetType as SpeedLimitOffsetType
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LOOKAHEAD_FACTOR_MAX, LOOKAHEAD_FACTOR_STEP
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets import get_highlighted_description
 from openpilot.system.ui.sunnypilot.widgets.list_view import multiple_button_item_sp, option_item_sp, simple_button_item_sp, LineSeparatorSP
@@ -21,9 +22,6 @@ from openpilot.system.ui.widgets.scroller_tici import Scroller
 
 SPEED_LIMIT_MODE_BUTTONS = [tr("Off"), tr("Info"), tr("Warning"), tr("Assist"), tr("Auto")]
 SPEED_LIMIT_OFFSET_TYPE_BUTTONS = [tr("None"), tr("Fixed"), tr("%")]
-LOOKAHEAD_FACTOR_MAX = 1000
-LOOKAHEAD_FACTOR_STEP = 25
-
 SPEED_LIMIT_MODE_DESCRIPTIONS = [
   tr("Off: Disables the Speed Limit functions."),
   tr("Information: Displays the current road's speed limit."),
@@ -95,7 +93,7 @@ class SpeedLimitSettingsLayout(Widget):
       min_value=0,
       max_value=LOOKAHEAD_FACTOR_MAX,
       value_change_step=LOOKAHEAD_FACTOR_STEP,
-      description=tr("Start adapting this many metres before a lower limit: current limit (or upcoming limit if unknown) × multiplier. Set to 0 to use braking distance only."),
+      description=tr("Lookahead distance ≈ current limit (km/h), or upcoming limit if unknown, × multiplier metres. Uses braking distance too. Set to 0 for braking distance only."),
       label_callback=self._get_lookahead_label,
     )
 
@@ -105,7 +103,7 @@ class SpeedLimitSettingsLayout(Widget):
       min_value=0,
       max_value=LOOKAHEAD_FACTOR_MAX,
       value_change_step=LOOKAHEAD_FACTOR_STEP,
-      description=tr("Start adapting this many metres before a higher limit: current limit × multiplier. Set to 0 to wait until the limit starts."),
+      description=tr("Lookahead distance ≈ current limit (km/h) × multiplier metres. Auto may accelerate before the sign and exceed the current limit. Set to 0 to wait until the sign."),
       label_callback=self._get_lookahead_label,
     )
 
