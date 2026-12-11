@@ -16,15 +16,13 @@ from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.unlimited import is_unlimited_car_limit, UNLIMITED_TARGET_MS
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.slc_config import (
-  get_slc_lookahead_lower_limits,
-  get_slc_lookahead_speed_factor_down,
-)
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
 
 ALL_SOURCES = tuple(SpeedLimitSource.schema.enumerants.values())
 SPEED_LIMIT_TARGET_JITTER_HOLD_PERIOD = 1.0
+LOOKAHEAD_FACTOR_SCALE = 100
+LOOKAHEAD_FACTOR_MAX = 1000
 
 
 class SpeedLimitResolver:
@@ -87,8 +85,8 @@ class SpeedLimitResolver:
     self.map_ahead_unlimited = False
     self._map_current_unlimited = False
     self._map_current_speed_limit = 0.
-    self.lookahead_lower_limits = get_slc_lookahead_lower_limits()
-    self.lookahead_speed_factor_down = get_slc_lookahead_speed_factor_down()
+    self.lookahead_speed_factor_down = self._get_lookahead_factor("SpeedLimitLookaheadFactorDown")
+    self.lookahead_speed_factor_up = self._get_lookahead_factor("SpeedLimitLookaheadFactorUp")
 
   def update_speed_limit_states(self, hold_lower_limit: bool = False) -> None:
     self.speed_limit_final = self.speed_limit + self.speed_limit_offset
@@ -128,8 +126,11 @@ class SpeedLimitResolver:
       self.is_metric = self.params.get_bool("IsMetric")
       self.offset_type = self.params.get("SpeedLimitOffsetType", return_default=True)
       self.offset_value = self.params.get("SpeedLimitValueOffset", return_default=True)
-      self.lookahead_lower_limits = get_slc_lookahead_lower_limits()
-      self.lookahead_speed_factor_down = get_slc_lookahead_speed_factor_down()
+      self.lookahead_speed_factor_down = self._get_lookahead_factor("SpeedLimitLookaheadFactorDown")
+      self.lookahead_speed_factor_up = self._get_lookahead_factor("SpeedLimitLookaheadFactorUp")
+
+  def _get_lookahead_factor(self, key: str) -> float:
+    return get_sanitize_int_param(key, 0, LOOKAHEAD_FACTOR_MAX, self.params) / LOOKAHEAD_FACTOR_SCALE
 
   def _get_speed_limit_offset(self, speed_limit: float | None = None, unlimited: bool = False) -> float:
     if unlimited:
@@ -195,19 +196,26 @@ class SpeedLimitResolver:
     # so we only promote a genuinely lower upcoming target.
     reference_limit = speed_limit if speed_limit > 0. else self.v_ego
     lower_limit_ahead = 0. < next_speed_limit < reference_limit
+    higher_limit_ahead = speed_limit > 0. and next_speed_limit > speed_limit
     if lower_limit_ahead:
       adapt_distance = 0.
       if next_speed_limit < self.v_ego:
         adapt_time = (next_speed_limit - self.v_ego) / LIMIT_ADAPT_ACC
         adapt_distance = self.v_ego * adapt_time + 0.5 * LIMIT_ADAPT_ACC * adapt_time ** 2
       lookahead_base_speed = speed_limit if speed_limit > 0. else next_speed_limit
-      lookahead_distance = (lookahead_base_speed * CV.MS_TO_KPH * self.lookahead_speed_factor_down
-                            if self.lookahead_lower_limits else 0.)
+      lookahead_distance = lookahead_base_speed * CV.MS_TO_KPH * self.lookahead_speed_factor_down
 
       # Use the configured speed-times-multiplier range to make the upcoming
       # lower limit active early enough for gradual adaptation. The ordinary
       # braking-distance trigger remains in place when lookahead is disabled.
       if distance_to_speed_limit_ahead <= max(adapt_distance, lookahead_distance):
+        self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
+        self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
+        self.map_limit_unlimited = self.map_ahead_unlimited
+    elif higher_limit_ahead:
+      # Start adapting toward a higher map limit before reaching its boundary.
+      lookahead_distance = speed_limit * CV.MS_TO_KPH * self.lookahead_speed_factor_up
+      if distance_to_speed_limit_ahead <= lookahead_distance:
         self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
         self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
         self.map_limit_unlimited = self.map_ahead_unlimited

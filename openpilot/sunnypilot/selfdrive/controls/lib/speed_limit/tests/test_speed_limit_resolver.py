@@ -193,7 +193,6 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
     for distance, expected_kph in ((450., 100), (350., 70)):
       resolver = SpeedLimitResolver()
       resolver.policy = Policy.map_data_only
-      resolver.lookahead_lower_limits = True
       resolver.lookahead_speed_factor_down = 4.
 
       sm_mock = setup_sm_mock(mocker)
@@ -228,7 +227,6 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
   def test_upcoming_lower_limit_used_without_current_map_limit(self, mocker):
     resolver = SpeedLimitResolver()
     resolver.policy = Policy.map_data_only
-    resolver.lookahead_lower_limits = True
     resolver.lookahead_speed_factor_down = 4.
 
     sm_mock = setup_sm_mock(mocker)
