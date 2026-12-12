@@ -8,6 +8,7 @@ from collections.abc import Callable
 from enum import IntEnum
 
 import raylib_nb as rl
+from openpilot.common.params import UnknownKeyName
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.cruise_sub_layouts.speed_limit_policy import SpeedLimitPolicyLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
@@ -87,25 +88,34 @@ class SpeedLimitSettingsLayout(Widget):
       label_callback=self._get_offset_label,
     )
 
-    self._lookahead_down = option_item_sp(
-      title=tr("Lookahead for lower limits"),
-      param="SpeedLimitLookaheadFactorDown",
-      min_value=0,
-      max_value=LOOKAHEAD_FACTOR_MAX,
-      value_change_step=LOOKAHEAD_FACTOR_STEP,
-      description=tr("Lookahead distance ≈ current limit (km/h), or upcoming limit if unknown, × multiplier metres. Uses braking distance too. Set to 0 for braking distance only."),
-      label_callback=self._get_lookahead_label,
-    )
-
-    self._lookahead_up = option_item_sp(
-      title=tr("Lookahead for higher limits"),
-      param="SpeedLimitLookaheadFactorUp",
-      min_value=0,
-      max_value=LOOKAHEAD_FACTOR_MAX,
-      value_change_step=LOOKAHEAD_FACTOR_STEP,
-      description=tr("Lookahead distance ≈ current limit (km/h) × multiplier metres. Auto may accelerate before the sign and exceed the current limit. Set to 0 to wait until the sign."),
-      label_callback=self._get_lookahead_label,
-    )
+    self._lookahead_items = []
+    try:
+      ui_state.params.check_key("SpeedLimitLookaheadFactorDown")
+      ui_state.params.check_key("SpeedLimitLookaheadFactorUp")
+    except UnknownKeyName:
+      # Hide these controls until the device's native Params registry is rebuilt.
+      pass
+    else:
+      self._lookahead_items = [
+        option_item_sp(
+          title=tr("Lookahead for lower limits"),
+          param="SpeedLimitLookaheadFactorDown",
+          min_value=0,
+          max_value=LOOKAHEAD_FACTOR_MAX,
+          value_change_step=LOOKAHEAD_FACTOR_STEP,
+          description=tr("Lookahead distance ≈ current limit (km/h), or upcoming limit if unknown, × multiplier metres. Uses braking distance too. Set to 0 for braking distance only."),
+          label_callback=self._get_lookahead_label,
+        ),
+        option_item_sp(
+          title=tr("Lookahead for higher limits"),
+          param="SpeedLimitLookaheadFactorUp",
+          min_value=0,
+          max_value=LOOKAHEAD_FACTOR_MAX,
+          value_change_step=LOOKAHEAD_FACTOR_STEP,
+          description=tr("Lookahead distance ≈ current limit (km/h) × multiplier metres. Auto may accelerate before the sign and exceed the current limit. Set to 0 to wait until the sign."),
+          label_callback=self._get_lookahead_label,
+        ),
+      ]
 
     items = [
       self._speed_limit_mode,
@@ -114,11 +124,9 @@ class SpeedLimitSettingsLayout(Widget):
       LineSeparatorSP(40),
       self._speed_limit_offset_type,
       self._speed_limit_value_offset,
-      LineSeparatorSP(40),
-      self._lookahead_down,
-      LineSeparatorSP(40),
-      self._lookahead_up,
     ]
+    if self._lookahead_items:
+      items.extend([LineSeparatorSP(40), *self._lookahead_items])
     return items
 
   def _set_current_panel(self, panel: PanelType):

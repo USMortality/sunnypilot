@@ -10,7 +10,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import custom
 from openpilot.common.constants import CV
 from openpilot.common.gps import get_gps_location_service
-from openpilot.common.params import Params
+from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import (
@@ -128,7 +128,12 @@ class SpeedLimitResolver:
       self.lookahead_speed_factor_up = self._get_lookahead_factor("SpeedLimitLookaheadFactorUp")
 
   def _get_lookahead_factor(self, key: str) -> float:
-    return get_sanitize_int_param(key, 0, LOOKAHEAD_FACTOR_MAX, self.params) / LOOKAHEAD_FACTOR_SCALE
+    try:
+      value = get_sanitize_int_param(key, 0, LOOKAHEAD_FACTOR_MAX, self.params)
+    except UnknownKeyName:
+      # Source-only updates can precede rebuilding libparams_c with new keys.
+      return 0.
+    return value / LOOKAHEAD_FACTOR_SCALE
 
   def _get_speed_limit_offset(self, speed_limit: float | None = None, unlimited: bool = False) -> float:
     if unlimited:
