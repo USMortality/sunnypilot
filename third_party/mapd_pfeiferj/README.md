@@ -27,5 +27,7 @@ Run `bash build.sh` with Go installed to test and rebuild the Linux ARM64 binary
 from pinned upstream commit `46cd71ade6f630f1564c83bf1763f9d949a9ff30`.
 The script selects Go 1.27.2 from `.go-version`, applies every patch in
 `patches/`, and updates `sunnypilot/mapd/tests/mapd_hash` alongside the binary.
-The upstream floating-point snapshot tests are architecture-sensitive; run the
-suite on the ARM64 target when the host is not ARM64.
+The full upstream suite runs on ARM64. On other host architectures the script
+runs the architecture-independent speed-limit filter tests, because upstream's
+floating-point snapshots are ARM64-specific. Cross-compiling from x86_64 with
+Go 1.27.2 produces the same ARM64 binary and hash.
