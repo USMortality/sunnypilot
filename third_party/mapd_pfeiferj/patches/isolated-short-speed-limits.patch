@@ -95,21 +95,19 @@ index ae9f4b5..bc471a6 100644
  			err = PutParam(NEXT_MAP_SPEED_LIMIT, data)
 diff --git a/speed_limit_filter.go b/speed_limit_filter.go
 new file mode 100644
-index 0000000..d8203a7
+index 0000000..2486877
 --- /dev/null
 +++ b/speed_limit_filter.go
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,166 @@
 +package main
 +
-+// isolatedSpeedLimitMaxMeters bounds how short a speed-limit section must be
-+// before it can be treated as an isolated map excursion. The known bad OSM
-+// segment (way 468909404 on V-21) is a 2-node, 25.9 m way. Forty metres leaves
-+// room for node rounding and short connector ways while staying far below a
-+// normal block or motorway segment. Raising this threshold hides more real
-+// short limits (bridges, tunnels, school zones); lowering it risks leaving
-+// the 25.9 m case unfixed. Suppression additionally requires matching
-+// neighbouring effective limits, so length alone never removes a limit.
-+const isolatedSpeedLimitMaxMeters = 40.0
++// isolatedSpeedLimitMaxSeconds caps the travel time of an isolated speed-limit
++// excursion. Use the matching neighboring posted speed, not live vehicle speed,
++// so the same OSM section is normalized consistently on every pass. The known
++// bad V-21 way 468909404 is 25.9 m between 100 km/h ways (about 0.93 seconds).
++// Three seconds gives it room while avoiding a broad distance-only filter.
++// Suppression still requires matching known neighbours and unambiguous topology.
++const isolatedSpeedLimitMaxSeconds = 3.0
 +
 +type speedLimitSection struct {
 +	way       Way
@@ -159,7 +157,11 @@ index 0000000..d8203a7
 +	if !ok {
 +		return false
 +	}
-+	return length <= isolatedSpeedLimitMaxMeters
++	speedMps := previousSpeed / 3.6
++	if speedMps <= 0 {
++		return false
++	}
++	return length/speedMps <= isolatedSpeedLimitMaxSeconds
 +}
 +
 +func sameCoordinate(a, b Coordinates) bool {
@@ -265,10 +267,10 @@ index 0000000..d8203a7
 +}
 diff --git a/speed_limit_filter_test.go b/speed_limit_filter_test.go
 new file mode 100644
-index 0000000..05b05d6
+index 0000000..4c20122
 --- /dev/null
 +++ b/speed_limit_filter_test.go
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,302 @@
 +package main
 +
 +import (
@@ -425,7 +427,7 @@ index 0000000..05b05d6
 +func TestLongIsolatedSpeedLimitRemains(t *testing.T) {
 +	ways, offline := speedLimitTestChain(t,
 +		speedLimitTestSpec{length: 100, maxSpeed: 100},
-+		speedLimitTestSpec{length: 60, maxSpeed: 80},
++		speedLimitTestSpec{length: 90, maxSpeed: 80},
 +		speedLimitTestSpec{length: 100, maxSpeed: 100},
 +	)
 +	state := speedLimitTestState(t, ways[0], ways[1], ways[2])
@@ -435,6 +437,43 @@ index 0000000..05b05d6
 +		t.Fatalf("upcoming limit = %.1f, want 80", got.Speedlimit)
 +	}
 +	requireSpeedLimitDistance(t, got.Distance, 100)
++}
++
++func TestIsolatedSpeedLimitDurationCutoffUsesNeighborSpeed(t *testing.T) {
++	// 83.2 m is just under three seconds at 100 km/h and is suppressed.
++	ways, offline := speedLimitTestChain(t,
++		speedLimitTestSpec{length: 100, maxSpeed: 100},
++		speedLimitTestSpec{length: 83.2, maxSpeed: 80},
++		speedLimitTestSpec{length: 100, maxSpeed: 100},
++	)
++	state := speedLimitTestState(t, ways[0], ways[1], ways[2])
++	if got := calculateNextSpeedLimit(state, 100, offline); got.Speedlimit != 0 {
++		t.Fatalf("under-three-second upcoming limit = %.1f, want suppressed", got.Speedlimit)
++	}
++
++	// 83.5 m is just over three seconds at 100 km/h and remains visible.
++	ways, offline = speedLimitTestChain(t,
++		speedLimitTestSpec{length: 100, maxSpeed: 100},
++		speedLimitTestSpec{length: 83.5, maxSpeed: 80},
++		speedLimitTestSpec{length: 100, maxSpeed: 100},
++	)
++	state = speedLimitTestState(t, ways[0], ways[1], ways[2])
++	if got := calculateNextSpeedLimit(state, 100, offline); got.Speedlimit != 80 {
++		t.Fatalf("over-three-second upcoming limit = %.1f, want 80", got.Speedlimit)
++	}
++
++	// The same 60 m excursion is short at 100 km/h but long at 50 km/h.
++	ways, offline = speedLimitTestChain(t,
++		speedLimitTestSpec{length: 100, maxSpeed: 100},
++		speedLimitTestSpec{length: 60, maxSpeed: 80},
++		speedLimitTestSpec{length: 100, maxSpeed: 100},
++	)
++	if isIsolatedShortSpeedLimit(speedLimitSection{ways[1], true}, 100, 100, true, true) != true {
++		t.Fatal("60 m section should be under three seconds at 100 km/h")
++	}
++	if isIsolatedShortSpeedLimit(speedLimitSection{ways[1], true}, 50, 50, true, true) {
++		t.Fatal("60 m section should exceed three seconds at 50 km/h")
++	}
 +}
 +
 +func TestDirectionSpecificSpeedLimitsUseTravelDirection(t *testing.T) {

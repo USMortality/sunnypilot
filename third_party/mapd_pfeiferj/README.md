@@ -13,12 +13,13 @@ reports the next genuine change at its real boundary.
 
 Suppression requires a unique predecessor, a connected directed `NextWays`
 chain, and valid direction-aware speed tags on the section and both neighbours.
-Missing or ambiguous topology or tags leave the limit untouched. The length
-threshold is 40 m: it covers the 25.9 m case with room for node rounding and
-short connectors, while staying far below a normal block or motorway segment.
-Raising it would hide more real short limits such as bridges or school zones;
-lowering it would leave the known case unfixed. A short section whose neighbours
-differ, or that is longer than the threshold, remains visible.
+Missing or ambiguous topology or tags leave the limit untouched. The duration
+threshold is 3 seconds, computed from the section length and the matching
+neighbouring posted speed (not the vehicle's live speed). For 100 km/h neighbours
+that is about 83 m; for 50 km/h it is about 42 m. The 25.9 m known case is about
+0.93 seconds at 100 km/h. A short section whose neighbours differ, whose
+direction or topology is ambiguous, or whose travel time exceeds 3 seconds
+remains visible.
 
 `MapCurvatures` and `MapTargetVelocities` are unchanged. No OSM data is edited
 and the SLC lookahead resolver is not modified.
