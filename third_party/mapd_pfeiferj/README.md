@@ -1,2 +1,31 @@
 # MAPD implementation by pfeiferj
 https://github.com/pfeiferj/openpilot-mapd/releases/
+
+The bundled v1.12.0 binary includes `patches/isolated-short-speed-limits.patch`.
+It normalizes a short speed-limit section only when it is an isolated excursion
+between equal, known effective limits, such as 100 km/h → short 80 km/h → 100
+km/h. The known case is OSM way 468909404 on V-21: a 2-node, oneway=yes,
+maxspeed=80 way about 25.9 m long between 100 km/h ways. Both the current limit
+(`MapSpeedLimit`) and the upcoming search (`NextMapSpeedLimit`) use the
+normalized sequence, so crossing it cannot produce a brief 100 → 80 → 100 dip.
+The upcoming search keeps accumulating distance across a suppressed section and
+reports the next genuine change at its real boundary.
+
+Suppression requires a unique predecessor, a connected directed `NextWays`
+chain, and valid direction-aware speed tags on the section and both neighbours.
+Missing or ambiguous topology or tags leave the limit untouched. The length
+threshold is 40 m: it covers the 25.9 m case with room for node rounding and
+short connectors, while staying far below a normal block or motorway segment.
+Raising it would hide more real short limits such as bridges or school zones;
+lowering it would leave the known case unfixed. A short section whose neighbours
+differ, or that is longer than the threshold, remains visible.
+
+`MapCurvatures` and `MapTargetVelocities` are unchanged. No OSM data is edited
+and the SLC lookahead resolver is not modified.
+
+Run `bash build.sh` with Go installed to test and rebuild the Linux ARM64 binary
+from pinned upstream commit `46cd71ade6f630f1564c83bf1763f9d949a9ff30`.
+The script selects Go 1.27.2 from `.go-version`, applies every patch in
+`patches/`, and updates `sunnypilot/mapd/tests/mapd_hash` alongside the binary.
+The upstream floating-point snapshot tests are architecture-sensitive; run the
+suite on the ARM64 target when the host is not ARM64.
