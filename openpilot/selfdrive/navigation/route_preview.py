@@ -354,8 +354,8 @@ button:disabled { opacity:.55; cursor:wait; }
     <form id="form">
       <label>Start latitude<input id="start_lat" value="39.4918244" step="any"></label>
       <label>Start longitude<input id="start_lon" value="-0.3353381" step="any"></label>
-      <label>End latitude<input id="end_lat" value="39.4866501" step="any"></label>
-      <label>End longitude<input id="end_lon" value="-0.3436407" step="any"></label>
+      <label>End latitude<input id="end_lat" value="39.4837771" step="any"></label>
+      <label>End longitude<input id="end_lon" value="-0.347615" step="any"></label>
       <label>Manual cruise (km/h)<input id="cruise_kph" value="100" step="any"></label>
       <label>Assumed ego speed (km/h)<input id="assumed_kph" value="45" step="any"></label>
       <label>Resolver policy<select id="policy">
@@ -482,9 +482,11 @@ function renderChart(data) {
     Number.isFinite(v) ? Math.min(min, v * 3.6) : min, Infinity)));
   const maxValueKph = Math.max(...series.map(values => values.reduce((max, v) =>
     Number.isFinite(v) ? Math.max(max, v * 3.6) : max, 0)));
-  const minKph = Number.isFinite(minValueKph) ? Math.max(0, Math.floor(minValueKph / 20) * 20) : 0;
-  const maxKph = Math.max(minKph + 20, Math.ceil(maxValueKph / 20) * 20);
-  for (let s = minKph; s <= maxKph; s += 20) {
+  const speedRangeKph = Number.isFinite(minValueKph) ? maxValueKph - minValueKph : 160;
+  const tickKph = [2, 5, 10, 20, 50].find(step => speedRangeKph / step <= 6) || 50;
+  const minKph = Number.isFinite(minValueKph) ? Math.max(0, Math.floor(minValueKph / tickKph) * tickKph) : 0;
+  const maxKph = Math.max(minKph + tickKph, Math.ceil(maxValueKph / tickKph) * tickKph);
+  for (let s = minKph; s <= maxKph; s += tickKph) {
     const py = cssH - 34 - ((s - minKph) / (maxKph - minKph)) * (cssH - 58);
     ctx.beginPath(); ctx.moveTo(52, py); ctx.lineTo(cssW - 20, py); ctx.stroke();
     ctx.fillText(`${s} km/h`, 7, py + 4);

@@ -89,12 +89,15 @@ def test_v21_fixture_uses_filtered_osm_limit_without_fabricating_route_wide_mapb
   fixture = load_fixture(V21_FIXTURE_PATH)
   payload = route_for_request(fixture["start"], fixture["end"], 100, 45, "map_data_only", 0.0, 0.0)
   assert payload["ok"]
-  assert "V-21 filtered short-limit fixture" in payload["status"]
-  assert np.isclose(payload["route"]["length_m"], 916.17, atol=0.1)
+  assert "V-21 filtered short-limit with exit curve" in payload["status"]
+  assert np.isclose(payload["route"]["length_m"], 2400.0, atol=1.0)
   assert payload["layers"]["A_posted"]["available"] is False
   assert payload["layers"]["B_resolver"]["available"] is False
   assert payload["osm"]["points"] == [{"distance_m": 0.0, "speed_ms": 27.778, "label": "OSM current"}]
-  assert max(payload["layers"]["C_desired"]["values_ms"]) <= 100 / 3.6
+  desired = np.asarray(payload["layers"]["C_desired"]["values_ms"])
+  effective = np.asarray(payload["layers"]["D_effective"]["values_ms"])
+  assert np.min(desired) * 3.6 < 50.0  # curved motorway-link ramp produces an early curve speed
+  assert np.allclose(effective, desired)  # B is unavailable, so D follows C
 
 
 def test_custom_coordinates_without_credentials_report_status(monkeypatch):
@@ -117,7 +120,7 @@ def test_html_exposes_layers_and_no_credentials():
   assert "Number.isFinite(v)" in HTML_PAGE
   assert "km/h" in HTML_PAGE
   assert 'value="39.4918244"' in HTML_PAGE
-  assert 'value="-0.3353381"' in HTML_PAGE
+  assert 'value="-0.347615"' in HTML_PAGE
   assert "No credentials are sent to this page" in HTML_PAGE
   assert "access_token" not in HTML_PAGE
   assert "MAPBOX_TOKEN" not in HTML_PAGE

@@ -5,8 +5,8 @@ were captured on implementation commit `9b2b11feb` before that implementation wa
 (`fc8d3fda4`). They document fixture-preview presentation only, not live navigation or vehicle behavior.
 The legacy 1440x900 and mobile screenshots below use the original San Francisco fixture. The current default is the
 V-21 filtered short-limit fixture; its refreshed desktop screenshot is `route-preview-fixture-1440x1000.png` and is
-also embedded in the PR description. That fixture has simplified six-node geometry, so it demonstrates the filtered
-limit and fitted axes, not realistic curve speeds.
+also embedded in the PR description. That fixture follows OSRM/OSM geometry through way 468909404 and onto the
+curved motorway-link ramp at way 23388202, so it demonstrates both the filtered short limit and a real curve target.
 
 Capture commit: 9b2b11feb
 Route: local preview at / (stored fixture route, start 37.7750,-122.4200 to end 37.83660281,-122.38447988)
