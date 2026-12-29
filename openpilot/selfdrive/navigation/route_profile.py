@@ -25,6 +25,7 @@ MIN_CURVE_SPEED_MS = 2.0
 # Match the existing map curve controller / longitudinal planner limits.
 ROUTE_MAX_DECEL_MS2 = 1.2
 ROUTE_MAX_JERK_MS3 = 0.6
+ROUTE_MAX_ACCEL_MS2 = 1.5  # Matches longitudinal_planner.MAX_ACCEL; avoid importing planner (it imports this module).
 ROUTE_MATCH_MAX_LATERAL_M = 30.0
 
 
@@ -134,6 +135,60 @@ def apply_braking_envelope(speeds: np.ndarray, distances: np.ndarray, decel: flo
     if ds <= 0.0:
       continue
     desired[i] = min(desired[i], max_start_speed(float(desired[i + 1]), ds, decel, jerk))
+  return desired
+
+
+def _accelerate_over_distance(v_start: float, distance: float, initial_accel: float,
+                              accel_limit: float, jerk_limit: float) -> tuple[float, float]:
+  """Integrate a jerk-limited acceleration ramp over one route sample interval."""
+  speed, accel, remaining = float(v_start), max(0.0, float(initial_accel)), max(0.0, float(distance))
+  while remaining > 1e-6 and speed < MAX_CURVE_SPEED_MS:
+    dt = min(0.05, remaining / max(speed, 1.0))
+    next_accel = min(accel_limit, accel + jerk_limit * dt)
+    avg_accel = 0.5 * (accel + next_accel)
+    step_distance = speed * dt + 0.5 * avg_accel * dt * dt
+    if step_distance >= remaining:
+      # Shorten the final integration step so the result lands on the requested distance.
+      lo, hi = 0.0, dt
+      for _ in range(16):
+        mid = 0.5 * (lo + hi)
+        mid_accel = min(accel_limit, accel + jerk_limit * mid)
+        mid_avg_accel = 0.5 * (accel + mid_accel)
+        if speed * mid + 0.5 * mid_avg_accel * mid * mid < remaining:
+          lo = mid
+        else:
+          hi = mid
+      dt = hi
+      next_accel = min(accel_limit, accel + jerk_limit * dt)
+      speed += 0.5 * (accel + next_accel) * dt
+      accel = next_accel
+      remaining = 0.0
+    else:
+      speed += avg_accel * dt
+      accel = next_accel
+      remaining -= step_distance
+  return min(speed, MAX_CURVE_SPEED_MS), accel
+
+
+def apply_acceleration_envelope(speeds: np.ndarray, distances: np.ndarray, accel: float = ROUTE_MAX_ACCEL_MS2,
+                                jerk: float = ROUTE_MAX_JERK_MS3) -> np.ndarray:
+  """Forward pass to avoid an abrupt speed increase after a curve."""
+  desired = np.asarray(speeds, dtype=np.float64).copy()
+  accel_state = 0.0
+  for i in range(1, len(desired)):
+    ds = float(distances[i] - distances[i - 1])
+    if ds <= 0.0:
+      continue
+    start_speed = float(desired[i - 1])
+    if desired[i] <= start_speed:
+      accel_state = 0.0
+      continue
+    reachable, accel_state = _accelerate_over_distance(start_speed, ds, accel_state, accel, jerk)
+    if reachable < desired[i]:
+      desired[i] = reachable
+    else:
+      # The target cap is reached; the next rise starts with zero acceleration.
+      accel_state = 0.0
   return desired
 
 
@@ -386,11 +441,13 @@ def build_route_speed_profile(route, v_cruise: float, annotation: MapboxMaxSpeed
   curve = curve_speed_limit(curvature, max_lateral_accel)
   curve = np.minimum(curve, float(v_cruise))
   desired = apply_braking_envelope(curve, distances, decel, jerk)
+  desired = apply_acceleration_envelope(desired, distances)
   posted = associate_posted_limits(distances, annotation, osm)
   assumptions = [
     f"Sampled every {sample_spacing:g} m along the full navRoute geometry with linear interpolation.",
-    (f"Curve speed uses {max_lateral_accel:g} m/s^2 lateral acceleration; braking envelope uses " +
-     f"{decel:g} m/s^2 deceleration and {jerk:g} m/s^3 jerk (existing planner limits)."),
+    (f"Curve speed uses {max_lateral_accel:g} m/s^2 lateral acceleration; envelopes use " +
+     f"{ROUTE_MAX_ACCEL_MS2:g} m/s^2 acceleration, {decel:g} m/s^2 deceleration and {jerk:g} m/s^3 jerk "
+     "(existing planner limits)."),
     f"Manual cruise ceiling {v_cruise:.2f} m/s caps the profile.",
     "Mapbox maxspeed is route-wide and optional; OSM is live current/upcoming only and is not spread along the route.",
   ]

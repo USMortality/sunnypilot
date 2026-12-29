@@ -7,7 +7,8 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.selfdrive.navigation.route_profile import (
-  MAX_CURVE_SPEED_MS, ROUTE_MAX_DECEL_MS2, apply_braking_envelope, build_route_speed_profile, compute_curvature,
+  MAX_CURVE_SPEED_MS, ROUTE_MAX_DECEL_MS2, apply_acceleration_envelope, apply_braking_envelope,
+  build_route_speed_profile, compute_curvature,
   curve_speed_limit, parse_maxspeed_annotation, route_id, sample_route, slow_distance,
 )
 
@@ -81,6 +82,20 @@ def test_braking_envelope_starts_early_and_respects_limits():
   for i in range(len(desired) - 1):
     assert slow_distance(float(desired[i]), float(desired[i + 1])) <= 2.0 + 0.15
   assert slow_distance(20.0, 5.0, ROUTE_MAX_DECEL_MS2, 0.6) > slow_distance(20.0, 5.0, ROUTE_MAX_DECEL_MS2, 5.0)
+
+
+def test_acceleration_envelope_recovers_gradually_after_curve():
+  distances = np.arange(0, 102, 2.0)
+  speeds = np.full(len(distances), 25.0)
+  speeds[:20] = 8.0
+  desired = apply_acceleration_envelope(speeds, distances)
+  assert desired[20] < 25.0
+  assert desired[30] < 25.0
+  assert desired[-1] <= 25.0
+  recovery = np.diff(desired[19:30])
+  assert np.all(recovery > 0.0)
+  assert recovery[0] < recovery[-1]  # acceleration builds under the jerk limit instead of jumping to the cap
+  assert float(recovery.max()) < 0.31  # m/s per 2 m sample
 
 
 def test_posted_limit_gaps_are_not_fabricated():

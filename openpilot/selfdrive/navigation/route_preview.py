@@ -178,6 +178,12 @@ def build_preview_payload(route, annotation: dict | None, v_cruise_kph: float, a
     "gaps": profile.posted.gaps,
   }
   resolver_layer = project_resolver_layer(profile, policy, assumed_v_ego_ms, lookahead_factor, offset_ms)
+  curve_values = profile.desired_speeds
+  if resolver_layer.get("available"):
+    resolver_values = np.asarray(resolver_layer["values_ms"], dtype=np.float64)
+    effective_values = np.where(np.isfinite(resolver_values), np.minimum(curve_values, resolver_values), curve_values)
+  else:
+    effective_values = curve_values.copy()
   osm_points = []
   if osm is not None and osm.fresh:
     if osm.current_valid:
@@ -210,9 +216,14 @@ def build_preview_payload(route, annotation: dict | None, v_cruise_kph: float, a
       "B_resolver": resolver_layer,
       "C_desired": {
         "available": True,
-        "source": "route profile",
+        "source": "curve target + manual ceiling",
         "values_ms": _finite_or_none(profile.desired_speeds),
         "v_cruise_ms": round(v_cruise_ms, 3),
+      },
+      "D_effective": {
+        "available": True,
+        "source": "min of available resolver projection and curve target",
+        "values_ms": _finite_or_none(effective_values),
       },
     },
     "osm": {
@@ -305,7 +316,7 @@ HTML_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Route speed preview</title>
 <style>
-:root { color-scheme: dark; --bg:#11161c; --panel:#1a222b; --text:#e8eef5; --muted:#9aa8b6; --a:#c8d1da; --b:#f2a43a; --c:#42d392; }
+:root { color-scheme: dark; --bg:#11161c; --panel:#1a222b; --text:#e8eef5; --muted:#9aa8b6; --a:#c8d1da; --b:#f2a43a; --c:#42d392; --d:#5bc0eb; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui, sans-serif; }
 header { padding:18px 24px; border-bottom:1px solid #2b3743; }
@@ -359,7 +370,8 @@ button:disabled { opacity:.55; cursor:wait; }
     <div class="legend">
       <span><span class="swatch" style="background:var(--a)"></span>A posted limits</span>
       <span><span class="swatch" style="background:var(--b)"></span>B resolver projection</span>
-      <span><span class="swatch" style="background:var(--c)"></span>C desired speed</span>
+      <span><span class="swatch" style="background:var(--c)"></span>C curve target + manual cap</span>
+      <span><span class="swatch" style="background:var(--d)"></span>D combined target</span>
     </div>
   </section>
   <section class="panel">
@@ -382,13 +394,32 @@ function renderMap(route) {
   const pts = route.coordinates;
   const lons = pts.map(p => p[0]), lats = pts.map(p => p[1]);
   const minLon = Math.min(...lons), maxLon = Math.max(...lons), minLat = Math.min(...lats), maxLat = Math.max(...lats);
-  const w = 640, h = 260, pad = 24;
-  const spanLon = Math.max(maxLon - minLon, 1e-9), spanLat = Math.max(maxLat - minLat, 1e-9);
-  const scale = Math.min((w - 2*pad) / spanLon, (h - 2*pad) / spanLat);
-  const x = lon => pad + (lon - minLon) * scale;
-  const y = lat => h - pad - (lat - minLat) * scale;
+  const w = 640, h = 260, pad = 24, tileSize = 256;
+  const mercX = lon => (lon + 180) / 360;
+  const mercY = lat => (1 - Math.asinh(Math.tan(Math.max(-85, Math.min(85, lat)) * Math.PI / 180)) / Math.PI) / 2;
+  const midLat = (minLat + maxLat) / 2;
+  const spanMetersX = Math.max((maxLon - minLon) * 111320 * Math.cos(midLat * Math.PI / 180), 10);
+  const spanMetersY = Math.max((maxLat - minLat) * 111320, 10);
+  const metersPerPixel = Math.max(spanMetersX / (w - 2 * pad), spanMetersY / (h - 2 * pad));
+  const zoom = Math.max(2, Math.min(19, Math.floor(Math.log2(156543.03392 * Math.max(0.05, Math.cos(midLat * Math.PI / 180)) / metersPerPixel))));
+  const world = tileSize * 2 ** zoom;
+  const projected = pts.map(p => [mercX(p[0]) * world, mercY(p[1]) * world]);
+  const minX = Math.min(...projected.map(p => p[0])), maxX = Math.max(...projected.map(p => p[0]));
+  const minY = Math.min(...projected.map(p => p[1])), maxY = Math.max(...projected.map(p => p[1]));
+  const scale = Math.min((w - 2*pad) / Math.max(maxX-minX, 1), (h - 2*pad) / Math.max(maxY-minY, 1));
+  const x = lon => pad + (mercX(lon) * world - minX) * scale;
+  const y = lat => pad + (mercY(lat) * world - minY) * scale;
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%');
+  const tileMinX = Math.floor(minX / tileSize), tileMaxX = Math.floor(maxX / tileSize);
+  const tileMinY = Math.floor(minY / tileSize), tileMaxY = Math.floor(maxY / tileSize);
+  for (let tx = tileMinX; tx <= tileMaxX; tx++) for (let ty = tileMinY; ty <= tileMaxY; ty++) {
+    const tile = document.createElementNS(SVG_NS, 'image');
+    tile.setAttribute('x', pad + (tx * tileSize - minX) * scale); tile.setAttribute('y', pad + (ty * tileSize - minY) * scale);
+    tile.setAttribute('width', tileSize * scale); tile.setAttribute('height', tileSize * scale);
+    tile.setAttribute('href', `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`);
+    tile.setAttribute('preserveAspectRatio', 'none'); svg.appendChild(tile);
+  }
   const path = document.createElementNS(SVG_NS, 'polyline');
   path.setAttribute('points', pts.map(p => `${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' '));
   path.setAttribute('fill', 'none'); path.setAttribute('stroke', '#8ea6bb'); path.setAttribute('stroke-width', '5');
@@ -405,18 +436,20 @@ function renderMap(route) {
   marker(pts[0], '#42d392', 'start'); marker(pts[pts.length - 1], '#ef5350', 'end');
   const title = document.createElementNS(SVG_NS, 'text');
   title.setAttribute('x', '14'); title.setAttribute('y', '20'); title.setAttribute('fill', '#9aa8b6'); title.setAttribute('font-size', '12');
-  title.textContent = 'schematic route map (no tiles)'; svg.appendChild(title);
+  title.textContent = '© OpenStreetMap contributors'; svg.appendChild(title);
+  title.setAttribute('style', 'paint-order:stroke;stroke:#11161c;stroke-width:3px');
   box.appendChild(svg);
 }
 
-function drawSeries(ctx, values, distances, color, width, dash=[], chartW=900, chartH=300) {
+function drawSeries(ctx, values, distances, color, width, dash=[], chartW=900, chartH=300, maxKph=160) {
   if (!values || values.length !== distances.length) return;
   ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
   let started = false;
   for (let i = 0; i < values.length; i++) {
     if (values[i] === null) { started = false; continue; }
     const px = 52 + (distances[i] / distances[distances.length - 1]) * (chartW - 72);
-    const py = chartH - 34 - (Math.min(values[i], 35) / 35) * (chartH - 58);
+    const kph = values[i] * 3.6;
+    const py = chartH - 34 - (Math.min(kph, maxKph) / maxKph) * (chartH - 58);
     if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
   }
   ctx.stroke(); ctx.restore();
@@ -434,17 +467,20 @@ function renderChart(data) {
   const distances = data.distances_m;
   ctx.fillStyle = '#0d1319'; ctx.fillRect(0, 0, cssW, cssH);
   ctx.strokeStyle = '#2b3743'; ctx.fillStyle = '#9aa8b6'; ctx.font = '12px system-ui'; ctx.lineWidth = 1;
-  for (let s = 0; s <= 35; s += 5) {
-    const py = cssH - 34 - (s / 35) * (cssH - 58);
+  const maxKph = 160;
+  for (let s = 0; s <= maxKph; s += 20) {
+    const py = cssH - 34 - (s / maxKph) * (cssH - 58);
     ctx.beginPath(); ctx.moveTo(52, py); ctx.lineTo(cssW - 20, py); ctx.stroke();
-    ctx.fillText(`${s} m/s`, 10, py + 4);
+    ctx.fillText(`${s} km/h`, 7, py + 4);
   }
   ctx.fillText('0', 40, cssH - 12);
   ctx.fillText(`${Math.round(distances[distances.length-1])} m`, cssW - 80, cssH - 12);
   const A = data.layers.A_posted.values_ms, B = data.layers.B_resolver.values_ms, C = data.layers.C_desired.values_ms;
-  drawSeries(ctx, A, distances, '#c8d1da', 2.5, [5, 4], cssW, cssH);
-  drawSeries(ctx, B, distances, '#f2a43a', 2.5, [2, 3], cssW, cssH);
-  drawSeries(ctx, C, distances, '#42d392', 3.5, [], cssW, cssH);
+  const D = data.layers.D_effective.values_ms;
+  drawSeries(ctx, A, distances, '#c8d1da', 2.5, [5, 4], cssW, cssH, maxKph);
+  drawSeries(ctx, B, distances, '#f2a43a', 2.5, [2, 3], cssW, cssH, maxKph);
+  drawSeries(ctx, C, distances, '#42d392', 2.5, [], cssW, cssH, maxKph);
+  drawSeries(ctx, D, distances, '#5bc0eb', 3.5, [], cssW, cssH, maxKph);
 }
 
 async function load(event) {
@@ -475,7 +511,8 @@ async function load(event) {
       `Credentials: ${data.credentials}`,
       `A posted: ${A.available ? (A.source === 'mapbox' ? 'Mapbox maxspeed annotation' : A.source) : 'unavailable'} — gaps: ${A.gaps.length}`,
       `B resolver: ${B.available ? 'approximate projection' : 'unavailable — ' + B.reason}`,
-      `C desired: curve-aware with manual ${fmt(C.v_cruise_ms * 3.6, 0)} km/h ceiling`,
+      `C curve target: manual ceiling ${fmt(C.v_cruise_ms * 3.6, 0)} km/h`,
+      `D combined target: min(B, C) when B is available; otherwise C`,
       `OSM: ${data.osm.detail}`,
     ];
     $('status').textContent = lines.join('\\n');
