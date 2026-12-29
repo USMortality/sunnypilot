@@ -34,3 +34,30 @@ def test_route_profile_build_does_not_block_planner_update():
 
   assert ready.active
   assert ready.v_target <= 20.0
+
+
+def test_cruise_rebuild_keeps_current_route_cap_until_replacement_is_ready():
+  route = [(0.0, 0.0), (0.0, 0.02)]
+  controller = RouteSpeedController(NoParams())
+  first = controller.update(route, True, (0.0, 0.0), 10.0, 20.0)
+  deadline = time.monotonic() + 2.0
+  while time.monotonic() < deadline and not first.active:
+    time.sleep(0.01)
+    first = controller.update(route, False, (0.0, 0.0), 10.0, 20.0)
+  assert first.active
+  old_profile = controller.profile
+
+  def slow_build(*args, **kwargs):
+    time.sleep(0.15)
+    return build_profile(*args, **kwargs)
+
+  with patch("openpilot.sunnypilot.selfdrive.controls.lib.route_speed.build_route_speed_profile", slow_build):
+    updated = controller.update(route, True, (0.0, 0.0), 10.0, 10.0)
+    assert updated.active
+    assert updated.v_target <= 10.0
+    assert controller.profile is old_profile
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and controller.profile is old_profile:
+      time.sleep(0.01)
+      controller.update(route, False, (0.0, 0.0), 10.0, 10.0)
+    assert controller.profile is not old_profile

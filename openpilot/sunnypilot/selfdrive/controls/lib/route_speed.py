@@ -57,8 +57,11 @@ class RouteSpeedController:
     self._last_route_update = 0.0
     self._profile_future: Future | None = None
     self._profile_request_route_id: str | None = None
+    self._profile_request_cruise: float | None = None
 
   def reset(self, status: str = "cleared") -> None:
+    if self._profile_future is not None:
+      self._profile_future.cancel()
     self.route = None
     self.route_id = None
     self.tracker = None
@@ -66,6 +69,7 @@ class RouteSpeedController:
     self.v_cruise = None
     self._profile_future = None
     self._profile_request_route_id = None
+    self._profile_request_cruise = None
     self._annotations = None
     self._last_route_update = 0.0
     self.status = status
@@ -102,14 +106,18 @@ class RouteSpeedController:
     annotation = MapboxMaxSpeed(distance_values, speed_values, scaled=bool(raw.get("scaled", False)))
     return annotation if annotation.available else None
 
-  def _build(self, v_cruise: float, osm: OsmLiveLimit | None) -> None:
+  def _build(self, v_cruise: float, osm: OsmLiveLimit | None, keep_current: bool = False) -> None:
     assert self.route is not None
     # Route geometry may span tens of thousands of 2 m samples. Build away from
-    # the planner's 20 Hz loop; while a new profile is pending, route speed is
-    # inactive and the existing targets remain in control.
-    self.profile = None
-    self.v_cruise = v_cruise
+    # the planner's 20 Hz loop. A new route invalidates the old profile, while a
+    # same-route cruise update can keep using the old profile under the current
+    # manual ceiling until its replacement is ready.
+    if not keep_current:
+      self.profile = None
+    if self._profile_future is not None:
+      self._profile_future.cancel()
     self._profile_request_route_id = self.route_id
+    self._profile_request_cruise = v_cruise
     self._profile_future = _PROFILE_EXECUTOR.submit(
       build_route_speed_profile, self.route.copy(), v_cruise, self._annotations, osm,
     )
@@ -123,8 +131,16 @@ class RouteSpeedController:
       return
     try:
       self.profile = future.result()
-    except Exception:
-      self.profile = None
+      self.v_cruise = self._profile_request_cruise
+    except Exception as exc:
+      self.v_cruise = None
+      try:
+        from openpilot.system.loggerd import cloudlog
+        cloudlog.error(f"route speed profile build failed: {exc!r}")
+      except Exception:
+        import logging
+        logging.getLogger(__name__).exception("route speed profile build failed", exc_info=(type(exc), exc, exc.__traceback__))
+    self._profile_request_cruise = None
 
   def update(self, nav_route, route_updated: bool, gps: tuple[float, float] | None, v_ego: float,
              v_cruise: float, osm: OsmLiveLimit | None = None) -> RouteSpeedTarget:
@@ -146,10 +162,12 @@ class RouteSpeedController:
         self.tracker = RouteTracker(new_route)
         self._annotations = self._read_annotations(new_id)
         self._build(v_cruise, osm)
-      elif self.profile is None and self._profile_future is None:
-        self._build(v_cruise, osm)
-      elif self.v_cruise is None or abs(self.v_cruise - v_cruise) > ROUTE_REBUILD_CRUISE_DELTA_MS:
-        self._build(v_cruise, osm)
+      elif self._profile_future is None and (self.profile is None or self.v_cruise is None or
+                                             abs(self.v_cruise - v_cruise) > ROUTE_REBUILD_CRUISE_DELTA_MS):
+        self._build(v_cruise, osm, keep_current=self.profile is not None)
+      elif self._profile_future is not None and self._profile_request_cruise is not None and \
+          abs(self._profile_request_cruise - v_cruise) > ROUTE_REBUILD_CRUISE_DELTA_MS:
+        self._build(v_cruise, osm, keep_current=self.profile is not None)
 
     self._collect_profile()
 
@@ -179,11 +197,12 @@ class RouteSpeedController:
       self._last_target = RouteSpeedTarget(False, status="off route", osm=osm)
       return self._last_target
 
-    target_speed = self.profile.speed_at(progress)
-    if target_speed is None:
+    profile_speed = self.profile.speed_at(progress)
+    if profile_speed is None:
       self.reset("invalid route")
       self._last_target = RouteSpeedTarget(False, status="invalid route", osm=osm)
       return self._last_target
+    target_speed = min(profile_speed, float(v_cruise))
 
     a_target = float(np.clip((target_speed - max(v_ego, 0.0)) / 2.0, -ROUTE_MAX_DECEL_MS2, 0.0))
     self.status = "active"
