@@ -193,12 +193,23 @@ def parse_maxspeed_annotation(annotation: dict | None, route_length: float | Non
     return None
   speed_values = np.full(len(speeds), np.nan, dtype=np.float64)
   for i, value in enumerate(speeds):
+    unit = "km/h"
+    if isinstance(value, dict):
+      # Directions API returns objects such as {"speed": 50, "unit": "km/h"},
+      # {"unknown": true}, or {"none": true}. Unknown/unrestricted segments do
+      # not provide a numeric cap, so leave those as NaN for the posted layer.
+      if value.get("unknown") or value.get("none"):
+        continue
+      unit = value.get("unit")
+      value = value.get("speed")
+      if unit not in ("km/h", "mph"):
+        continue
     try:
       value = float(value)
     except (TypeError, ValueError):
       continue
     if np.isfinite(value) and value > 0.0:
-      speed_values[i] = value * CV.KPH_TO_MS
+      speed_values[i] = value * (CV.KPH_TO_MS if unit == "km/h" else 0.44704)
   if segment_distance is None or len(segment_distance) != len(speeds):
     # Without matching distances Mapbox cannot be associated with route geometry.  Treat it as unavailable
     # rather than spreading a single value across the route.

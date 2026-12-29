@@ -1,9 +1,11 @@
 import json
 import math
+import time
 from pathlib import Path
 
 import numpy as np
 
+from openpilot.common.constants import CV
 from openpilot.selfdrive.navigation.route_profile import (
   MAX_CURVE_SPEED_MS, ROUTE_MAX_DECEL_MS2, apply_braking_envelope, build_route_speed_profile, compute_curvature,
   curve_speed_limit, parse_maxspeed_annotation, route_id, sample_route, slow_distance,
@@ -103,6 +105,22 @@ def test_posted_limit_gaps_are_not_fabricated():
   assert len(profile.posted.gaps) >= 1
 
 
+def test_parses_mapbox_maxspeed_objects_and_units():
+  annotation = parse_maxspeed_annotation({
+    "distance": [100.0, 100.0, 100.0, 100.0],
+    "maxspeed": [
+      {"speed": 50, "unit": "km/h"},
+      {"speed": 50, "unit": "mph"},
+      {"unknown": True},
+      {"none": True},
+    ],
+  })
+  assert annotation is not None
+  assert np.isclose(annotation.speeds_ms[0], 50 * CV.KPH_TO_MS)
+  assert np.isclose(annotation.speeds_ms[1], 50 * 0.44704)
+  assert np.isnan(annotation.speeds_ms[2:]).all()
+
+
 def test_route_id_is_stable_across_float_widths():
   route = np.array(fixture()["coordinates"], dtype=np.float64)
   as_float32 = route.astype(np.float32).astype(np.float64)
@@ -130,6 +148,16 @@ class NoParams:
     return self.values.get(key)
 
 
+def wait_for_target(controller, gps, v_ego, v_cruise):
+  deadline = time.monotonic() + 2.0
+  target = controller.target
+  while time.monotonic() < deadline and not target.active:
+    time.sleep(0.005)
+    target = controller.update(None, False, gps, v_ego, v_cruise, None)
+  assert target.active
+  return target
+
+
 def test_controller_recomputes_on_route_change_and_clears():
   from openpilot.sunnypilot.selfdrive.controls.lib.route_speed import RouteSpeedController
 
@@ -139,16 +167,19 @@ def test_controller_recomputes_on_route_change_and_clears():
   changed[20:, 1] += 0.0002
   controller = RouteSpeedController(NoParams())
   gps = (route[10, 0], route[10, 1])
-  first = controller.update(route, True, gps, 10.0, 22.0, None)
+  controller.update(route, True, gps, 10.0, 22.0, None)
+  first = wait_for_target(controller, gps, 10.0, 22.0)
   assert first.active
   old_id = controller.route_id
   assert old_id == route_id(route)
-  second = controller.update(changed, True, (changed[10, 0], changed[10, 1]), 10.0, 22.0, None)
+  changed_gps = (changed[10, 0], changed[10, 1])
+  controller.update(changed, True, changed_gps, 10.0, 22.0, None)
+  second = wait_for_target(controller, changed_gps, 10.0, 22.0)
   assert second.active
   assert controller.route_id == route_id(changed) != old_id
   # No GPS clears the cap but keeps the geometry ready for the next fix.
   assert controller.update(None, False, None, 10.0, 22.0, None).active is False
-  assert controller.update(None, False, (changed[10, 0], changed[10, 1]), 10.0, 22.0, None).active is True
+  assert controller.update(None, False, changed_gps, 10.0, 22.0, None).active is True
   # Off route clears the profile entirely.
   off = (changed[0, 0] + 0.01, changed[0, 1] + 0.01)
   assert controller.update(None, False, off, 10.0, 22.0, None).active is False
@@ -164,7 +195,8 @@ def test_controller_clears_a_stale_route():
   route = np.asarray(data["coordinates"])
   controller = RouteSpeedController(NoParams())
   gps = (route[10, 0], route[10, 1])
-  assert controller.update(route, True, gps, 10.0, 22.0, None).active
+  controller.update(route, True, gps, 10.0, 22.0, None)
+  assert wait_for_target(controller, gps, 10.0, 22.0).active
   controller._last_route_update -= 31.0
   target = controller.update(None, False, gps, 10.0, 22.0, None)
   assert target.active is False
@@ -187,7 +219,8 @@ def test_controller_manual_ceiling_and_mapbox_source():
   })
   controller = RouteSpeedController(params)
   gps = (route[10, 0], route[10, 1])
-  target = controller.update(route, True, gps, 5.0, 20.0, None)
+  controller.update(route, True, gps, 5.0, 20.0, None)
+  target = wait_for_target(controller, gps, 5.0, 20.0)
   assert target.active
   assert target.v_target <= 20.0
   assert target.posted_available
@@ -208,6 +241,8 @@ def test_controller_does_not_use_annotations_for_a_different_route():
     },
   })
   controller = RouteSpeedController(params)
-  target = controller.update(route, True, (route[10, 0], route[10, 1]), 5.0, 20.0, None)
+  gps = (route[10, 0], route[10, 1])
+  controller.update(route, True, gps, 5.0, 20.0, None)
+  target = wait_for_target(controller, gps, 5.0, 20.0)
   assert target.active
   assert target.posted_available is False

@@ -6,6 +6,7 @@ planner consumes the resulting cap as a separate target.  Nothing here changes t
 from __future__ import annotations
 
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 
 ROUTE_REBUILD_CRUISE_DELTA_MS = 0.25
 ROUTE_STALE_S = 30.0  # navd resends every 10 s; a much older route must not keep capping speed
+_PROFILE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="route-speed-profile")
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,8 @@ class RouteSpeedController:
     self._last_target = RouteSpeedTarget(False)
     self._annotations: MapboxMaxSpeed | None = None
     self._last_route_update = 0.0
+    self._profile_future: Future | None = None
+    self._profile_request_route_id: str | None = None
 
   def reset(self, status: str = "cleared") -> None:
     self.route = None
@@ -60,6 +64,8 @@ class RouteSpeedController:
     self.tracker = None
     self.profile = None
     self.v_cruise = None
+    self._profile_future = None
+    self._profile_request_route_id = None
     self._annotations = None
     self._last_route_update = 0.0
     self.status = status
@@ -98,8 +104,27 @@ class RouteSpeedController:
 
   def _build(self, v_cruise: float, osm: OsmLiveLimit | None) -> None:
     assert self.route is not None
-    self.profile = build_route_speed_profile(self.route, v_cruise, self._annotations, osm)
+    # Route geometry may span tens of thousands of 2 m samples. Build away from
+    # the planner's 20 Hz loop; while a new profile is pending, route speed is
+    # inactive and the existing targets remain in control.
+    self.profile = None
     self.v_cruise = v_cruise
+    self._profile_request_route_id = self.route_id
+    self._profile_future = _PROFILE_EXECUTOR.submit(
+      build_route_speed_profile, self.route.copy(), v_cruise, self._annotations, osm,
+    )
+
+  def _collect_profile(self) -> None:
+    future = self._profile_future
+    if future is None or not future.done():
+      return
+    self._profile_future = None
+    if self._profile_request_route_id != self.route_id or self.route is None:
+      return
+    try:
+      self.profile = future.result()
+    except Exception:
+      self.profile = None
 
   def update(self, nav_route, route_updated: bool, gps: tuple[float, float] | None, v_ego: float,
              v_cruise: float, osm: OsmLiveLimit | None = None) -> RouteSpeedTarget:
@@ -121,8 +146,12 @@ class RouteSpeedController:
         self.tracker = RouteTracker(new_route)
         self._annotations = self._read_annotations(new_id)
         self._build(v_cruise, osm)
-      elif self.profile is None or self.v_cruise is None or abs(self.v_cruise - v_cruise) > ROUTE_REBUILD_CRUISE_DELTA_MS:
+      elif self.profile is None and self._profile_future is None:
         self._build(v_cruise, osm)
+      elif self.v_cruise is None or abs(self.v_cruise - v_cruise) > ROUTE_REBUILD_CRUISE_DELTA_MS:
+        self._build(v_cruise, osm)
+
+    self._collect_profile()
 
     if self.profile is not None and now - self._last_route_update > ROUTE_STALE_S:
       self.reset("stale route")
