@@ -194,7 +194,7 @@ def build_preview_payload(route, annotation: dict | None, v_cruise_kph: float, a
 
   assumptions = list(profile.assumptions) + [
     (f"Layer B is approximate: policy={policy}, assumed ego speed={assumed_v_ego_kph:g} km/h, " +
-     f"lookahead factor={lookahead_factor:g}, fixed offset={offset_ms:g} m/s."),
+     f"lookahead factor={lookahead_factor:g}, fixed offset={offset_ms * CV.MS_TO_KPH:g} km/h."),
     "Layer B holds the last valid limit across Mapbox gaps, matching the resolver's last-valid behavior.",
     "OSM is shown only as live current/upcoming points; there is no route-wide OSM query.",
     "The manual cruise ceiling caps layer C; posted limits and resolver output are displayed separately.",
@@ -288,7 +288,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
         float(query.get("assumed_kph", ["45"])[0]),
         query.get("policy", [DEFAULT_POLICY])[0],
         float(query.get("lookahead", ["0"])[0]),
-        float(query.get("offset_ms", ["0"])[0]),
+        float(query.get("offset_kph", ["0"])[0]) * CV.KPH_TO_MS,
       )
     except (PreviewError, ValueError) as exc:
       payload = {"ok": False, "status": str(exc)}
@@ -363,7 +363,7 @@ button:disabled { opacity:.55; cursor:wait; }
         <option value="car_state_only">car state only (B unavailable)</option>
       </select></label>
       <label>Lookahead factor<input id="lookahead" value="0" step="any"></label>
-      <label>Offset (m/s)<input id="offset_ms" value="0" step="any"></label>
+      <label>Offset (km/h)<input id="offset_kph" value="0" step="any"></label>
       <button id="go" type="submit">Load route and profile</button>
     </form>
     <div id="status" class="status">Loading stored fixture route…</div>
@@ -407,15 +407,20 @@ function renderMap(route) {
   const minX = Math.min(...projected.map(p => p[0])), maxX = Math.max(...projected.map(p => p[0]));
   const minY = Math.min(...projected.map(p => p[1])), maxY = Math.max(...projected.map(p => p[1]));
   const scale = Math.min((w - 2*pad) / Math.max(maxX-minX, 1), (h - 2*pad) / Math.max(maxY-minY, 1));
-  const x = lon => pad + (mercX(lon) * world - minX) * scale;
-  const y = lat => pad + (mercY(lat) * world - minY) * scale;
+  const viewMinX = (minX + maxX) / 2 - w / (2 * scale);
+  const viewMinY = (minY + maxY) / 2 - h / (2 * scale);
+  const x = lon => (mercX(lon) * world - viewMinX) * scale;
+  const y = lat => (mercY(lat) * world - viewMinY) * scale;
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%');
-  const tileMinX = Math.floor(minX / tileSize), tileMaxX = Math.floor(maxX / tileSize);
-  const tileMinY = Math.floor(minY / tileSize), tileMaxY = Math.floor(maxY / tileSize);
+  const maxTile = 2 ** zoom - 1;
+  const tileMinX = Math.max(0, Math.floor(viewMinX / tileSize));
+  const tileMaxX = Math.min(maxTile, Math.floor((viewMinX + w / scale) / tileSize));
+  const tileMinY = Math.max(0, Math.floor(viewMinY / tileSize));
+  const tileMaxY = Math.min(maxTile, Math.floor((viewMinY + h / scale) / tileSize));
   for (let tx = tileMinX; tx <= tileMaxX; tx++) for (let ty = tileMinY; ty <= tileMaxY; ty++) {
     const tile = document.createElementNS(SVG_NS, 'image');
-    tile.setAttribute('x', pad + (tx * tileSize - minX) * scale); tile.setAttribute('y', pad + (ty * tileSize - minY) * scale);
+    tile.setAttribute('x', (tx * tileSize - viewMinX) * scale); tile.setAttribute('y', (ty * tileSize - viewMinY) * scale);
     tile.setAttribute('width', tileSize * scale); tile.setAttribute('height', tileSize * scale);
     tile.setAttribute('href', `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`);
     tile.setAttribute('preserveAspectRatio', 'none'); svg.appendChild(tile);
@@ -491,7 +496,7 @@ async function load(event) {
     start_lat: $('start_lat').value, start_lon: $('start_lon').value,
     end_lat: $('end_lat').value, end_lon: $('end_lon').value,
     cruise_kph: $('cruise_kph').value, assumed_kph: $('assumed_kph').value,
-    policy: $('policy').value, lookahead: $('lookahead').value, offset_ms: $('offset_ms').value,
+    policy: $('policy').value, lookahead: $('lookahead').value, offset_kph: $('offset_kph').value,
   });
   try {
     const res = await fetch('/api/route?' + q.toString());
