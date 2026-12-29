@@ -12,6 +12,7 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.selfdrive.controls.lib.curve_speed import MAX_LAT_ACCEL
+from openpilot.selfdrive.controls.lib.longitudinal_limits import MAX_COMFORT_ACCEL
 from openpilot.selfdrive.navigation.route import cumulative_distance, local_meters
 
 MAPBOX_SOURCE = "mapbox"
@@ -25,7 +26,7 @@ MIN_CURVE_SPEED_MS = 2.0
 # Match the existing map curve controller / longitudinal planner limits.
 ROUTE_MAX_DECEL_MS2 = 1.2
 ROUTE_MAX_JERK_MS3 = 0.6
-ROUTE_MAX_ACCEL_MS2 = 1.5  # Matches longitudinal_planner.MAX_ACCEL; avoid importing planner (it imports this module).
+ROUTE_MAX_ACCEL_MS2 = MAX_COMFORT_ACCEL
 ROUTE_MATCH_MAX_LATERAL_M = 30.0
 
 

@@ -101,6 +101,7 @@ def test_html_exposes_layers_and_no_credentials():
   assert "D combined target" in HTML_PAGE
   assert 'id="offset_kph"' in HTML_PAGE
   assert "tile.openstreetmap.org" in HTML_PAGE
+  assert "maxValueKph" in HTML_PAGE
   assert "km/h" in HTML_PAGE
   assert "No credentials are sent to this page" in HTML_PAGE
   assert "access_token" not in HTML_PAGE

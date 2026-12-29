@@ -31,7 +31,7 @@ V1 adds a destination picker to the mici on-road view and a curve-aware speed ta
 
 ## Preview
 
-`python -m openpilot.selfdrive.navigation.route_preview` serves a local page at `http://127.0.0.1:8765/`.
+`python -m openpilot.tools.route_preview` serves a local page at `http://127.0.0.1:8765/` (`--port` can override it).
 The page defaults to the stored fixture route and works without credentials. Start/end fields use the fixture
 coordinates; other coordinates use Mapbox (when `MAPBOX_TOKEN` is set) or the Comma API when a device token is
 available. The backend reads credentials and never serializes them into the page or API payload.

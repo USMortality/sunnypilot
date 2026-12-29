@@ -6,8 +6,9 @@ from pathlib import Path
 import numpy as np
 
 from openpilot.common.constants import CV
+from openpilot.selfdrive.controls.lib.longitudinal_limits import MAX_COMFORT_ACCEL
 from openpilot.selfdrive.navigation.route_profile import (
-  MAX_CURVE_SPEED_MS, ROUTE_MAX_DECEL_MS2, apply_acceleration_envelope, apply_braking_envelope,
+  MAX_CURVE_SPEED_MS, ROUTE_MAX_ACCEL_MS2, ROUTE_MAX_DECEL_MS2, apply_acceleration_envelope, apply_braking_envelope,
   build_route_speed_profile, compute_curvature,
   curve_speed_limit, parse_maxspeed_annotation, route_id, sample_route, slow_distance,
 )
@@ -70,6 +71,10 @@ def test_manual_cruise_ceiling():
   assert profile is not None
   assert float(profile.desired_speeds.max()) <= v_cruise + 1e-9
   assert profile.speed_at(0.0) <= v_cruise + 1e-9
+
+
+def test_route_acceleration_limit_uses_shared_planner_limit():
+  assert ROUTE_MAX_ACCEL_MS2 == MAX_COMFORT_ACCEL
 
 
 def test_braking_envelope_starts_early_and_respects_limits():

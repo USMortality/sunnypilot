@@ -472,7 +472,11 @@ function renderChart(data) {
   const distances = data.distances_m;
   ctx.fillStyle = '#0d1319'; ctx.fillRect(0, 0, cssW, cssH);
   ctx.strokeStyle = '#2b3743'; ctx.fillStyle = '#9aa8b6'; ctx.font = '12px system-ui'; ctx.lineWidth = 1;
-  const maxKph = 160;
+  const A = data.layers.A_posted.values_ms, B = data.layers.B_resolver.values_ms;
+  const C = data.layers.C_desired.values_ms, D = data.layers.D_effective.values_ms;
+  const maxValueKph = Math.max(...[A, B, C, D].map(values => values.reduce((max, v) =>
+    v === null ? max : Math.max(max, v * 3.6), 0)));
+  const maxKph = Math.max(160, Math.ceil(maxValueKph / 20) * 20);
   for (let s = 0; s <= maxKph; s += 20) {
     const py = cssH - 34 - (s / maxKph) * (cssH - 58);
     ctx.beginPath(); ctx.moveTo(52, py); ctx.lineTo(cssW - 20, py); ctx.stroke();
@@ -480,8 +484,6 @@ function renderChart(data) {
   }
   ctx.fillText('0', 40, cssH - 12);
   ctx.fillText(`${Math.round(distances[distances.length-1])} m`, cssW - 80, cssH - 12);
-  const A = data.layers.A_posted.values_ms, B = data.layers.B_resolver.values_ms, C = data.layers.C_desired.values_ms;
-  const D = data.layers.D_effective.values_ms;
   drawSeries(ctx, A, distances, '#c8d1da', 2.5, [5, 4], cssW, cssH, maxKph);
   drawSeries(ctx, B, distances, '#f2a43a', 2.5, [2, 3], cssW, cssH, maxKph);
   drawSeries(ctx, C, distances, '#42d392', 2.5, [], cssW, cssH, maxKph);
