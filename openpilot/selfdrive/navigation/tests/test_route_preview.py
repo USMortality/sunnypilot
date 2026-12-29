@@ -119,8 +119,13 @@ def test_html_exposes_layers_and_no_credentials():
   assert 'id="offset_kph"' in HTML_PAGE
   assert "tile.openstreetmap.org" in HTML_PAGE
   assert "maxValueKph" in HTML_PAGE
-  assert "Number.isFinite(v)" in HTML_PAGE
+  assert "Number.isFinite(values[i])" in HTML_PAGE
   assert "km/h" in HTML_PAGE
+  assert 'id="chart_from"' in HTML_PAGE
+  assert 'id="chart_to"' in HTML_PAGE
+  assert 'id="chart_reset"' in HTML_PAGE
+  assert 'id="chart_hover"' in HTML_PAGE
+  assert "canvas.addEventListener('mousemove'" in HTML_PAGE
   assert 'value="39.4918244"' in HTML_PAGE
   assert 'value="-0.347615"' in HTML_PAGE
   assert "No credentials are sent to this page" in HTML_PAGE

@@ -339,6 +339,11 @@ button:disabled { opacity:.55; cursor:wait; }
 .swatch { display:inline-block; width:22px; height:3px; vertical-align:middle; margin-right:5px; }
 #map { width:100%; height:260px; background:#0d1319; border-radius:8px; }
 #chart { width:100%; height:300px; background:#0d1319; border-radius:8px; }
+.chart-controls { display:flex; align-items:end; gap:8px; margin:10px 0 6px; }
+.chart-controls label { flex:1; }
+.chart-controls button { flex:0 0 auto; padding:7px 10px; background:#344250; }
+.chart-hover { min-height:34px; margin-top:6px; padding:8px 10px; border-radius:6px; background:#0d1319;
+  color:var(--text); font-size:12px; font-variant-numeric:tabular-nums; }
 .assumptions { margin:12px 0 0; padding-left:18px; color:var(--muted); font-size:12px; }
 .assumptions li { margin:4px 0; }
 @media (max-width: 900px) { main { grid-template-columns:1fr; } }
@@ -379,7 +384,13 @@ button:disabled { opacity:.55; cursor:wait; }
   </section>
   <section class="panel">
     <div id="map"></div>
+    <div class="chart-controls">
+      <label>From (m)<input id="chart_from" type="number" min="0" step="10"></label>
+      <label>To (m)<input id="chart_to" type="number" min="1" step="10"></label>
+      <button id="chart_reset" type="button">Full route</button>
+    </div>
     <div id="chart"></div>
+    <div id="chart_hover" class="chart-hover" aria-live="polite">Hover over the chart to read speed targets.</div>
     <ul id="assumptions" class="assumptions"></ul>
   </section>
 </main>
@@ -449,13 +460,14 @@ function renderMap(route) {
   box.appendChild(svg);
 }
 
-function drawSeries(ctx, values, distances, color, width, dash=[], chartW=900, chartH=300, minKph=0, maxKph=160) {
+function drawSeries(ctx, values, distances, color, width, dash=[], chartW=900, chartH=300,
+                    distanceMin=0, distanceMax=1, minKph=0, maxKph=160) {
   if (!values || values.length !== distances.length) return;
   ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
   let started = false;
   for (let i = 0; i < values.length; i++) {
-    if (values[i] === null) { started = false; continue; }
-    const px = 52 + (distances[i] / distances[distances.length - 1]) * (chartW - 72);
+    if (values[i] === null || distances[i] < distanceMin || distances[i] > distanceMax) { started = false; continue; }
+    const px = 52 + ((distances[i] - distanceMin) / (distanceMax - distanceMin)) * (chartW - 72);
     const kph = values[i] * 3.6;
     const py = chartH - 34 - ((kph - minKph) / (maxKph - minKph)) * (chartH - 58);
     if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
@@ -466,22 +478,40 @@ function drawSeries(ctx, values, distances, color, width, dash=[], chartW=900, c
 function renderChart(data) {
   const box = $('chart');
   const cssW = Math.max(300, box.clientWidth || 900), cssH = 300, dpr = window.devicePixelRatio || 1;
+  const distances = data.distances_m;
+  const routeEnd = distances.length ? distances[distances.length - 1] : 0;
+  $('chart_from').max = routeEnd; $('chart_to').max = routeEnd;
+  let distanceMin = Number($('chart_from').value);
+  let distanceMax = Number($('chart_to').value);
+  if (!Number.isFinite(distanceMin)) distanceMin = 0;
+  if (!Number.isFinite(distanceMax) || distanceMax <= 0) distanceMax = routeEnd;
+  distanceMin = Math.max(0, Math.min(distanceMin, Math.max(0, routeEnd - 1)));
+  distanceMax = Math.max(distanceMin + 1, Math.min(distanceMax, routeEnd));
+  $('chart_from').value = Math.round(distanceMin);
+  $('chart_to').value = Math.round(distanceMax);
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(cssW * dpr); canvas.height = Math.round(cssH * dpr);
   canvas.style.width = '100%'; canvas.style.height = '300px';
   box.innerHTML = ''; box.appendChild(canvas);
   const ctx = canvas.getContext('2d');
   ctx.scale(dpr, dpr);
-  const distances = data.distances_m;
   ctx.fillStyle = '#0d1319'; ctx.fillRect(0, 0, cssW, cssH);
   ctx.strokeStyle = '#2b3743'; ctx.fillStyle = '#9aa8b6'; ctx.font = '12px system-ui'; ctx.lineWidth = 1;
   const A = data.layers.A_posted.values_ms, B = data.layers.B_resolver.values_ms;
   const C = data.layers.C_desired.values_ms, D = data.layers.D_effective.values_ms;
   const series = [A, B, C, D];
-  const minValueKph = Math.min(...series.map(values => values.reduce((min, v) =>
-    Number.isFinite(v) ? Math.min(min, v * 3.6) : min, Infinity)));
-  const maxValueKph = Math.max(...series.map(values => values.reduce((max, v) =>
-    Number.isFinite(v) ? Math.max(max, v * 3.6) : max, 0)));
+  const firstIndex = Math.max(0, distances.findIndex(d => d >= distanceMin));
+  let lastIndex = distances.findIndex(d => d > distanceMax);
+  if (lastIndex < 0) lastIndex = distances.length;
+  const visibleRanges = series.map(values => {
+    let min = Infinity, max = 0;
+    for (let i = firstIndex; i < Math.min(lastIndex, values.length); i++) {
+      if (Number.isFinite(values[i])) { min = Math.min(min, values[i] * 3.6); max = Math.max(max, values[i] * 3.6); }
+    }
+    return {min, max};
+  });
+  const minValueKph = Math.min(...visibleRanges.map(r => r.min));
+  const maxValueKph = Math.max(...visibleRanges.map(r => r.max));
   const speedRangeKph = Number.isFinite(minValueKph) ? maxValueKph - minValueKph : 160;
   const tickKph = [2, 5, 10, 20, 50].find(step => speedRangeKph / step <= 6) || 50;
   const minKph = Number.isFinite(minValueKph) ? Math.max(0, Math.floor(minValueKph / tickKph) * tickKph) : 0;
@@ -491,12 +521,38 @@ function renderChart(data) {
     ctx.beginPath(); ctx.moveTo(52, py); ctx.lineTo(cssW - 20, py); ctx.stroke();
     ctx.fillText(`${s} km/h`, 7, py + 4);
   }
-  ctx.fillText('0', 40, cssH - 12);
-  ctx.fillText(`${Math.round(distances[distances.length-1])} m`, cssW - 80, cssH - 12);
-  drawSeries(ctx, A, distances, '#c8d1da', 2.5, [5, 4], cssW, cssH, minKph, maxKph);
-  drawSeries(ctx, B, distances, '#f2a43a', 2.5, [2, 3], cssW, cssH, minKph, maxKph);
-  drawSeries(ctx, C, distances, '#42d392', 2.5, [], cssW, cssH, minKph, maxKph);
-  drawSeries(ctx, D, distances, '#5bc0eb', 3.5, [], cssW, cssH, minKph, maxKph);
+  ctx.fillText(`${Math.round(distanceMin)} m`, 35, cssH - 12);
+  ctx.fillText(`${Math.round(distanceMax)} m`, cssW - 80, cssH - 12);
+  drawSeries(ctx, A, distances, '#c8d1da', 2.5, [5, 4], cssW, cssH, distanceMin, distanceMax, minKph, maxKph);
+  drawSeries(ctx, B, distances, '#f2a43a', 2.5, [2, 3], cssW, cssH, distanceMin, distanceMax, minKph, maxKph);
+  drawSeries(ctx, C, distances, '#42d392', 2.5, [], cssW, cssH, distanceMin, distanceMax, minKph, maxKph);
+  drawSeries(ctx, D, distances, '#5bc0eb', 3.5, [], cssW, cssH, distanceMin, distanceMax, minKph, maxKph);
+
+  const readAt = (values, distance) => {
+    if (!values || values.length !== distances.length) return null;
+    const hi = distances.findIndex(d => d >= distance);
+    if (hi < 0) return null;
+    if (hi === 0 || distances[hi] === distance) return Number.isFinite(values[hi]) ? values[hi] : null;
+    const lo = hi - 1;
+    if (!Number.isFinite(values[lo]) || !Number.isFinite(values[hi])) return null;
+    const t = (distance - distances[lo]) / (distances[hi] - distances[lo]);
+    return values[lo] + t * (values[hi] - values[lo]);
+  };
+  canvas.addEventListener('mousemove', event => {
+    const rect = canvas.getBoundingClientRect();
+    const px = (event.clientX - rect.left) * cssW / rect.width;
+    const fraction = Math.max(0, Math.min(1, (px - 52) / (cssW - 72)));
+    const distance = distanceMin + fraction * (distanceMax - distanceMin);
+    const speed = values => {
+      const value = readAt(values, distance);
+      return value === null ? '—' : `${(value * 3.6).toFixed(1)} km/h`;
+    };
+    const osm = data.osm.points.find(point => Math.abs(point.distance_m - distance) <= 10);
+    const osmText = osm ? ` · ${osm.label} ${(osm.speed_ms * 3.6).toFixed(1)} km/h` : '';
+    $('chart_hover').textContent = `Distance ${Math.round(distance)} m · A posted ${speed(A)} · B resolver ${speed(B)} · ` +
+      `C curve ${speed(C)} · D combined ${speed(D)}${osmText}`;
+  });
+  canvas.addEventListener('mouseleave', () => { $('chart_hover').textContent = 'Hover over the chart to read speed targets.'; });
 }
 
 async function load(event) {
@@ -521,6 +577,8 @@ async function load(event) {
       return;
     }
     current = data;
+    $('chart_from').value = 0;
+    $('chart_to').value = Math.round(data.route.length_m);
     const A = data.layers.A_posted, B = data.layers.B_resolver, C = data.layers.C_desired;
     const lines = [
       data.status,
@@ -543,6 +601,14 @@ async function load(event) {
 }
 
 $('form').addEventListener('submit', load);
+$('chart_from').addEventListener('change', () => { if (current) renderChart(current); });
+$('chart_to').addEventListener('change', () => { if (current) renderChart(current); });
+$('chart_reset').addEventListener('click', () => {
+  if (!current) return;
+  $('chart_from').value = 0;
+  $('chart_to').value = Math.round(current.route.length_m);
+  renderChart(current);
+});
 load();
 </script>
 </body>

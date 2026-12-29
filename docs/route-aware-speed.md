@@ -42,8 +42,9 @@ serializes them into the page or API payload.
 The page draws the route over OpenStreetMap tiles and a speed-vs-distance chart in km/h. The chart axes fit the
 available samples: x spans the route distance, and y spans the used speed range. A is posted limits, B is the
 resolver projection, C is the curve target with the manual ceiling, and D is the combined min target. Layer B is an
-approximation of the existing resolver behavior, not the live resolver. Tile images load directly from
-`tile.openstreetmap.org`, so the browser needs internet access and the tile service receives the approximate map
+approximation of the existing resolver behavior, not the live resolver. Set the chart's start/end distance fields to
+zoom in, or hover over a point to read the interpolated A/B/C/D speeds and nearby OSM live point. Tile images load
+directly from `tile.openstreetmap.org`, so the browser needs internet access and the tile service receives the approximate map
 viewport. This is a developer preview; keep requests modest. Without tile access, the route line remains visible.
 
 ## Tests
