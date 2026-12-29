@@ -475,7 +475,7 @@ function renderChart(data) {
   const A = data.layers.A_posted.values_ms, B = data.layers.B_resolver.values_ms;
   const C = data.layers.C_desired.values_ms, D = data.layers.D_effective.values_ms;
   const maxValueKph = Math.max(...[A, B, C, D].map(values => values.reduce((max, v) =>
-    v === null ? max : Math.max(max, v * 3.6), 0)));
+    Number.isFinite(v) ? Math.max(max, v * 3.6) : max, 0)));
   const maxKph = Math.max(160, Math.ceil(maxValueKph / 20) * 20);
   for (let s = 0; s <= maxKph; s += 20) {
     const py = cssH - 34 - (s / maxKph) * (cssH - 58);
