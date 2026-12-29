@@ -98,6 +98,17 @@ def test_acceleration_envelope_recovers_gradually_after_curve():
   assert float(recovery.max()) < 0.31  # m/s per 2 m sample
 
 
+def test_second_curve_still_gets_an_early_braking_envelope_after_recovery():
+  distances = np.arange(0, 802, 2.0)
+  speeds = np.full(len(distances), 25.0)
+  speeds[60:80] = 8.0
+  speeds[300:320] = 6.0
+  desired = apply_acceleration_envelope(apply_braking_envelope(speeds, distances), distances)
+  assert desired[100] > desired[80]  # recovery after the first curve
+  assert desired[280] < 25.0  # starts slowing well before the second curve
+  assert desired[300] <= 6.0 + 1e-9
+
+
 def test_posted_limit_gaps_are_not_fabricated():
   route = np.array(fixture()["coordinates"])
   from openpilot.selfdrive.navigation.route_profile import OsmLiveLimit

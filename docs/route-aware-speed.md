@@ -11,8 +11,8 @@ V1 adds a destination picker to the mici on-road view and a curve-aware speed ta
    when it is absent, `NavRouteSpeedLimits` is removed and route-wide posted limits are unavailable.
 3. `openpilot/selfdrive/navigation/route_profile.py` samples the full route every 2 m with linear interpolation,
    computes Menger curvature, applies the existing lateral-acceleration limit (`curve_speed.MAX_LAT_ACCEL`), and runs
-   a backward braking envelope using the existing map-controller deceleration and jerk limits (1.2 m/s² and
-   0.6 m/s³). The driver's manual cruise speed caps the result.
+   backward braking and forward acceleration envelopes using the existing planner limits (1.5 m/s² acceleration,
+   1.2 m/s² deceleration and 0.6 m/s³ jerk). The driver's manual cruise speed caps the result.
 4. `openpilot/sunnypilot/selfdrive/controls/lib/route_speed.py` tracks progress along the route and provides the
    planner target. It clears the target when the route changes, the destination is cleared, the route is invalid, or
    the ego leaves the route. A missing GPS fix makes the target inactive rather than leaving a stale cap.
@@ -31,12 +31,15 @@ V1 adds a destination picker to the mici on-road view and a curve-aware speed ta
 
 ## Preview
 
-`python -m openpilot.tools.route_preview` serves a local page at `http://127.0.0.1:8765/` (override with `--port`).
+`python -m openpilot.selfdrive.navigation.route_preview` serves a local page at `http://127.0.0.1:8765/`.
 The page defaults to the stored fixture route and works without credentials. Start/end fields use the fixture
 coordinates; other coordinates use Mapbox (when `MAPBOX_TOKEN` is set) or the Comma API when a device token is
 available. The backend reads credentials and never serializes them into the page or API payload.
-The page draws a schematic route map and A/B/C speed-vs-distance layers, with layer B assumptions exposed. Layer B is
-an approximation of the existing resolver behavior, not the live resolver.
+The page draws the route over OpenStreetMap tiles and a speed-vs-distance chart in km/h: A is posted limits, B is the
+resolver projection, C is the curve target with the manual ceiling, and D is the combined min target. Layer B is an
+approximation of the existing resolver behavior, not the live resolver. Tile images load directly from
+`tile.openstreetmap.org`, so the browser needs internet access and the tile service receives the approximate map
+viewport. This is a developer preview; keep requests modest. Without tile access, the route line remains visible.
 
 ## Tests
 

@@ -447,7 +447,7 @@ def build_route_speed_profile(route, v_cruise: float, annotation: MapboxMaxSpeed
     f"Sampled every {sample_spacing:g} m along the full navRoute geometry with linear interpolation.",
     (f"Curve speed uses {max_lateral_accel:g} m/s^2 lateral acceleration; envelopes use " +
      f"{ROUTE_MAX_ACCEL_MS2:g} m/s^2 acceleration, {decel:g} m/s^2 deceleration and {jerk:g} m/s^3 jerk "
-     "(existing planner limits)."),
+     + "(existing planner limits)."),
     f"Manual cruise ceiling {v_cruise:.2f} m/s caps the profile.",
     "Mapbox maxspeed is route-wide and optional; OSM is live current/upcoming only and is not spread along the route.",
   ]

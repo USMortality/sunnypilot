@@ -20,6 +20,16 @@ def test_payload_serializes_all_three_layers():
   assert payload["layers"]["B_resolver"]["available"]
   assert len(payload["layers"]["B_resolver"]["values_ms"]) == len(payload["distances_m"])
   assert len(payload["layers"]["C_desired"]["values_ms"]) == len(payload["distances_m"])
+  assert len(payload["layers"]["D_effective"]["values_ms"]) == len(payload["distances_m"])
+  resolver = payload["layers"]["B_resolver"]["values_ms"]
+  curve = payload["layers"]["C_desired"]["values_ms"]
+  effective = payload["layers"]["D_effective"]["values_ms"]
+  for b, c, d in zip(resolver, curve, effective, strict=True):
+    assert d <= c + 1e-9
+    if b is None:
+      assert np.isclose(d, c)
+    else:
+      assert d <= b + 1e-9
   assert payload["osm"]["source"] == "osm"
   assert len(payload["osm"]["points"]) == 1
   assert any("Layer B is approximate" in assumption for assumption in payload["assumptions"])
@@ -36,6 +46,13 @@ def test_mapbox_attribution_and_gaps():
   assert posted["complete"] is False
   assert posted["gaps"]
   assert payload["layers"]["A_posted"]["values_ms"][-1] is None
+
+
+def test_preview_offset_assumption_uses_kmh():
+  fixture = load_fixture()
+  payload = build_preview_payload(np.asarray(fixture["coordinates"]), fixture["mapbox_annotation"], 80, 45,
+                                  "map_data_only", 0.0, 5.0)
+  assert any("fixed offset=18 km/h" in assumption for assumption in payload["assumptions"])
 
 
 def test_missing_annotation_marks_a_and_b_unavailable():
@@ -80,7 +97,11 @@ def test_custom_coordinates_without_credentials_report_status(monkeypatch):
 def test_html_exposes_layers_and_no_credentials():
   assert "A posted limits" in HTML_PAGE
   assert "B resolver projection" in HTML_PAGE
-  assert "C desired speed" in HTML_PAGE
+  assert "C curve target + manual cap" in HTML_PAGE
+  assert "D combined target" in HTML_PAGE
+  assert 'id="offset_kph"' in HTML_PAGE
+  assert "tile.openstreetmap.org" in HTML_PAGE
+  assert "km/h" in HTML_PAGE
   assert "No credentials are sent to this page" in HTML_PAGE
   assert "access_token" not in HTML_PAGE
   assert "MAPBOX_TOKEN" not in HTML_PAGE
