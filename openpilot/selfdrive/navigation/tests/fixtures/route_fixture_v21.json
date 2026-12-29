@@ -1,6 +1,6 @@
 {
   "name": "V-21 filtered short-limit fixture",
-  "description": "The 916 m OSM way chain around way 468909404. Its isolated 25.9 m 80 km/h section is suppressed by the mapd change in 08c08ac3a2; the neighboring limits are 100 km/h.",
+  "description": "A simplified six-vertex representation of the 916 m OSM way chain around way 468909404. Its isolated 25.9 m 80 km/h section is suppressed by the mapd change in 08c08ac3a2; the neighboring limits are 100 km/h. Suitable for the filtered-limit preview, not for judging real-road curvature.",
   "start": {
     "latitude": 39.4918244,
     "longitude": -0.3353381

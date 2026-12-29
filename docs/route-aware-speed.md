@@ -32,9 +32,10 @@ V1 adds a destination picker to the mici on-road view and a curve-aware speed ta
 ## Preview
 
 `python -m openpilot.tools.route_preview` serves a local page at `http://127.0.0.1:8765/` (`--port` can override it).
-The page defaults to the stored V-21 fixture around way `468909404`, the 25.9 m `maxspeed=80` section filtered by
-`08c08ac3a2`. The fixture includes the real 916 m OSM geometry and the filtered 100 km/h live current limit; it does
-not fabricate a route-wide Mapbox annotation. It works without credentials. Other coordinates use Mapbox (when
+The page defaults to a simplified six-vertex, 916 m OSM fixture around way `468909404`, the 25.9 m `maxspeed=80`
+section filtered by `08c08ac3a2`. It includes the filtered 100 km/h live current limit and does not fabricate a
+route-wide Mapbox annotation. The sparse geometry demonstrates the speed-limit filter, not realistic curve speeds.
+It works without credentials. Other coordinates use Mapbox (when
 `MAPBOX_TOKEN` is set) or the Comma API when a device token is available. The backend reads credentials and never
 serializes them into the page or API payload.
 The page draws the route over OpenStreetMap tiles and a speed-vs-distance chart in km/h. The chart axes fit the

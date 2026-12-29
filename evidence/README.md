@@ -3,6 +3,10 @@
 The browser preview was captured locally against the stored fixture route with no route-service credentials. The screenshots
 were captured on implementation commit `9b2b11feb` before that implementation was recreated as one commit on `ben5`
 (`fc8d3fda4`). They document fixture-preview presentation only, not live navigation or vehicle behavior.
+The legacy 1440x900 and mobile screenshots below use the original San Francisco fixture. The current default is the
+V-21 filtered short-limit fixture; its refreshed desktop screenshot is `route-preview-fixture-1440x1000.png` and is
+also embedded in the PR description. That fixture has simplified six-node geometry, so it demonstrates the filtered
+limit and fitted axes, not realistic curve speeds.
 
 Capture commit: 9b2b11feb
 Route: local preview at / (stored fixture route, start 37.7750,-122.4200 to end 37.83660281,-122.38447988)
