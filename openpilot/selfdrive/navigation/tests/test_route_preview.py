@@ -96,7 +96,9 @@ def test_v21_fixture_uses_filtered_osm_limit_without_fabricating_route_wide_mapb
   assert payload["osm"]["points"] == [{"distance_m": 0.0, "speed_ms": 27.778, "label": "OSM current"}]
   desired = np.asarray(payload["layers"]["C_desired"]["values_ms"])
   effective = np.asarray(payload["layers"]["D_effective"]["values_ms"])
+  min_speed_index = int(np.argmin(desired))
   assert np.min(desired) * 3.6 < 50.0  # curved motorway-link ramp produces an early curve speed
+  assert payload["distances_m"][min_speed_index] > 900.0  # the deepest curve follows the filtered short-limit way
   assert np.allclose(effective, desired)  # B is unavailable, so D follows C
 
 

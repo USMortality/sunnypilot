@@ -8,6 +8,12 @@ V-21 filtered short-limit fixture; its refreshed desktop screenshot is `route-pr
 also embedded in the PR description. That fixture follows OSRM/OSM geometry through way 468909404 and onto the
 curved motorway-link ramp at way 23388202, so it demonstrates both the filtered short limit and a real curve target.
 
+Current default preview capture: commit `fe8922efd6`; route from 39.4918244,-0.3353381 to 39.4837771,-0.347615,
+including the curved exit ramp after the filtered 80 km/h section. The 1440x1000 screenshot shows the fitted
+route-distance and used-speed axes.
+
+![Current V-21 curved fixture preview](route-preview-fixture-1440x1000.png)
+
 Capture commit: 9b2b11feb
 Route: local preview at / (stored fixture route, start 37.7750,-122.4200 to end 37.83660281,-122.38447988)
 Viewport: 1440x900
