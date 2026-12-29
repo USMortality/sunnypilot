@@ -1,0 +1,213 @@
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+from openpilot.selfdrive.navigation.route_profile import (
+  MAX_CURVE_SPEED_MS, ROUTE_MAX_DECEL_MS2, apply_braking_envelope, build_route_speed_profile, compute_curvature,
+  curve_speed_limit, parse_maxspeed_annotation, route_id, sample_route, slow_distance,
+)
+
+FIXTURE = Path(__file__).with_name("fixtures") / "route_fixture.json"
+
+
+def fixture():
+  with open(FIXTURE, encoding="utf-8") as fixture_file:
+    return json.load(fixture_file)
+
+
+def circle(radius_m: float, count: int = 400) -> np.ndarray:
+  """A small circle in local meters converted to longitude/latitude around a fixed origin."""
+  origin_lon, origin_lat = 0.0, 0.0
+  meters_per_degree = 111195.0
+  angle = np.linspace(0, 2 * math.pi, count, endpoint=False)
+  x = radius_m * np.cos(angle)
+  y = radius_m * np.sin(angle)
+  return np.column_stack((origin_lon + x / meters_per_degree, origin_lat + y / meters_per_degree))
+
+
+def test_samples_full_route_by_distance():
+  data = fixture()
+  distances, coordinates, points = sample_route(data["coordinates"], spacing=2.0)
+  assert len(distances) == len(coordinates)
+  assert distances[0] == 0.0
+  assert np.all(np.diff(distances) > 0)
+  # The last sample is the route end and every sample is a linear interpolation of a route segment.
+  assert np.allclose(coordinates[-1], points[-1])
+  assert distances[-1] > 8_000.0
+  assert np.all(np.isfinite(coordinates))
+
+
+def test_linear_interpolation_not_spline():
+  route = np.array([[0.0, 0.0], [0.0, 0.01]])
+  _distances, coordinates, _ = sample_route(route, spacing=10.0)
+  # 0.01 degrees of latitude is 1111.95 m at the equator; samples lie on the straight segment.
+  assert np.allclose(coordinates[:, 0], 0.0)
+  steps = np.diff(coordinates[:, 1])
+  assert np.allclose(steps[:-1], steps[0])  # the last step is the remainder to the route end
+  assert coordinates[-1, 1] == route[-1, 1]
+
+
+def test_curvature_matches_radius():
+  route = circle(100.0)
+  distances, coordinates, _ = sample_route(route, spacing=2.0)
+  curvature = compute_curvature(coordinates, distances)
+  middle = curvature[20:-20]
+  assert np.all(np.isfinite(middle))
+  assert abs(float(np.median(middle)) - 0.01) < 0.002
+  speeds = curve_speed_limit(curvature)
+  assert abs(float(np.median(speeds[20:-20])) - math.sqrt(2.8 / 0.01)) < 1.0
+
+
+def test_manual_cruise_ceiling():
+  route = np.array(fixture()["coordinates"])
+  v_cruise = 12.5
+  profile = build_route_speed_profile(route, v_cruise)
+  assert profile is not None
+  assert float(profile.desired_speeds.max()) <= v_cruise + 1e-9
+  assert profile.speed_at(0.0) <= v_cruise + 1e-9
+
+
+def test_braking_envelope_starts_early_and_respects_limits():
+  distances = np.arange(0, 202, 2.0)
+  speeds = np.full(len(distances), 25.0)
+  speeds[-20:] = 8.0  # a curve 40 m before the end
+  desired = apply_braking_envelope(speeds, distances)
+  assert desired[-21] < 25.0
+  assert desired[0] < 25.0  # enough route was given to start slowing well before the corner
+  for i in range(len(desired) - 1):
+    assert slow_distance(float(desired[i]), float(desired[i + 1])) <= 2.0 + 0.15
+  assert slow_distance(20.0, 5.0, ROUTE_MAX_DECEL_MS2, 0.6) > slow_distance(20.0, 5.0, ROUTE_MAX_DECEL_MS2, 5.0)
+
+
+def test_posted_limit_gaps_are_not_fabricated():
+  route = np.array(fixture()["coordinates"])
+  from openpilot.selfdrive.navigation.route_profile import OsmLiveLimit
+
+  unavailable = build_route_speed_profile(route, 22.0, osm=OsmLiveLimit(current_ms=11.0, current_valid=True))
+  assert unavailable is not None
+  assert unavailable.posted.available is False
+  assert not np.any(np.isfinite(unavailable.posted.values_ms))  # OSM is never spread across the route
+  assert unavailable.posted.gaps == [(0, len(unavailable.posted.values_ms))]
+  assert "OSM" in unavailable.osm_route_gaps()
+
+  annotation = parse_maxspeed_annotation({"distance": [100.0, 100.0, 100.0], "maxspeed": [50, None, 30]},
+                                         route_length=unavailable.length_m)
+  assert annotation is not None
+  profile = build_route_speed_profile(route, 22.0, annotation)
+  assert profile is not None
+  assert profile.posted.source == "mapbox"
+  assert profile.posted.available is True
+  assert profile.posted.complete is False
+  assert len(profile.posted.gaps) >= 1
+
+
+def test_route_id_is_stable_across_float_widths():
+  route = np.array(fixture()["coordinates"], dtype=np.float64)
+  as_float32 = route.astype(np.float32).astype(np.float64)
+  assert route_id(route) == route_id(as_float32)
+
+
+def test_route_id_changes_with_geometry():
+  route = np.array([[0.0, 0.0], [0.0, 0.01]])
+  changed = route.copy()
+  changed[1, 0] += 1e-5
+  assert route_id(route) != route_id(changed)
+
+
+def test_curve_speed_is_bounded():
+  speeds = curve_speed_limit(np.zeros(10))
+  assert np.all(speeds <= MAX_CURVE_SPEED_MS)
+  assert np.all(speeds >= 2.0)
+
+
+class NoParams:
+  def __init__(self, values=None):
+    self.values = values or {}
+
+  def get(self, key):
+    return self.values.get(key)
+
+
+def test_controller_recomputes_on_route_change_and_clears():
+  from openpilot.sunnypilot.selfdrive.controls.lib.route_speed import RouteSpeedController
+
+  data = fixture()
+  route = np.asarray(data["coordinates"])
+  changed = route.copy()
+  changed[20:, 1] += 0.0002
+  controller = RouteSpeedController(NoParams())
+  gps = (route[10, 0], route[10, 1])
+  first = controller.update(route, True, gps, 10.0, 22.0, None)
+  assert first.active
+  old_id = controller.route_id
+  assert old_id == route_id(route)
+  second = controller.update(changed, True, (changed[10, 0], changed[10, 1]), 10.0, 22.0, None)
+  assert second.active
+  assert controller.route_id == route_id(changed) != old_id
+  # No GPS clears the cap but keeps the geometry ready for the next fix.
+  assert controller.update(None, False, None, 10.0, 22.0, None).active is False
+  assert controller.update(None, False, (changed[10, 0], changed[10, 1]), 10.0, 22.0, None).active is True
+  # Off route clears the profile entirely.
+  off = (changed[0, 0] + 0.01, changed[0, 1] + 0.01)
+  assert controller.update(None, False, off, 10.0, 22.0, None).active is False
+  assert controller.profile is None
+  # An empty route is unavailable.
+  assert controller.update([], True, None, 10.0, 22.0, None).status == "unavailable"
+
+
+def test_controller_clears_a_stale_route():
+  from openpilot.sunnypilot.selfdrive.controls.lib.route_speed import RouteSpeedController
+
+  data = fixture()
+  route = np.asarray(data["coordinates"])
+  controller = RouteSpeedController(NoParams())
+  gps = (route[10, 0], route[10, 1])
+  assert controller.update(route, True, gps, 10.0, 22.0, None).active
+  controller._last_route_update -= 31.0
+  target = controller.update(None, False, gps, 10.0, 22.0, None)
+  assert target.active is False
+  assert target.status == "stale route"
+
+
+def test_controller_manual_ceiling_and_mapbox_source():
+  from openpilot.sunnypilot.selfdrive.controls.lib.route_speed import RouteSpeedController
+
+  data = fixture()
+  route = np.asarray(data["coordinates"])
+  annotation = parse_maxspeed_annotation(data["mapbox_annotation"], route_length=8500.0)
+  params = NoParams({
+    "NavRouteSpeedLimits": {
+      "source": "mapbox", "route_id": route_id(route),
+      "distances_m": annotation.distances_m.tolist(),
+      "maxspeed_ms": [None if not np.isfinite(v) else float(v) for v in annotation.speeds_ms],
+      "scaled": annotation.scaled,
+    },
+  })
+  controller = RouteSpeedController(params)
+  gps = (route[10, 0], route[10, 1])
+  target = controller.update(route, True, gps, 5.0, 20.0, None)
+  assert target.active
+  assert target.v_target <= 20.0
+  assert target.posted_available
+  assert target.posted_source == "mapbox"
+
+
+def test_controller_does_not_use_annotations_for_a_different_route():
+  from openpilot.sunnypilot.selfdrive.controls.lib.route_speed import RouteSpeedController
+
+  data = fixture()
+  route = np.asarray(data["coordinates"])
+  annotation = parse_maxspeed_annotation(data["mapbox_annotation"], route_length=8500.0)
+  params = NoParams({
+    "NavRouteSpeedLimits": {
+      "source": "mapbox", "route_id": "stale",
+      "distances_m": annotation.distances_m.tolist(),
+      "maxspeed_ms": annotation.speeds_ms.tolist(),
+    },
+  })
+  controller = RouteSpeedController(params)
+  target = controller.update(route, True, (route[10, 0], route[10, 1]), 5.0, 20.0, None)
+  assert target.active
+  assert target.posted_available is False
