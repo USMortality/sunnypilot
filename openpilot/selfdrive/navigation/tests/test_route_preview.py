@@ -3,7 +3,7 @@ import json
 import numpy as np
 
 from openpilot.selfdrive.navigation.route_preview import (
-  HTML_PAGE, build_preview_payload, load_fixture, route_for_request,
+  HTML_PAGE, V21_FIXTURE_PATH, build_preview_payload, load_fixture, route_for_request,
 )
 from openpilot.selfdrive.navigation.route_profile import OsmLiveLimit
 
@@ -85,6 +85,18 @@ def test_fixture_request_does_not_read_credentials(monkeypatch):
   assert "backend only" in payload["credentials"]
 
 
+def test_v21_fixture_uses_filtered_osm_limit_without_fabricating_route_wide_mapbox():
+  fixture = load_fixture(V21_FIXTURE_PATH)
+  payload = route_for_request(fixture["start"], fixture["end"], 100, 45, "map_data_only", 0.0, 0.0)
+  assert payload["ok"]
+  assert "V-21 filtered short-limit fixture" in payload["status"]
+  assert np.isclose(payload["route"]["length_m"], 916.17, atol=0.1)
+  assert payload["layers"]["A_posted"]["available"] is False
+  assert payload["layers"]["B_resolver"]["available"] is False
+  assert payload["osm"]["points"] == [{"distance_m": 0.0, "speed_ms": 27.778, "label": "OSM current"}]
+  assert max(payload["layers"]["C_desired"]["values_ms"]) <= 100 / 3.6
+
+
 def test_custom_coordinates_without_credentials_report_status(monkeypatch):
   monkeypatch.setattr("openpilot.selfdrive.navigation.route_preview._route_credentials", lambda: (None, None, "none"))
   payload = route_for_request({"latitude": 1.0, "longitude": 2.0}, {"latitude": 3.0, "longitude": 4.0},
@@ -104,6 +116,8 @@ def test_html_exposes_layers_and_no_credentials():
   assert "maxValueKph" in HTML_PAGE
   assert "Number.isFinite(v)" in HTML_PAGE
   assert "km/h" in HTML_PAGE
+  assert 'value="39.4918244"' in HTML_PAGE
+  assert 'value="-0.3353381"' in HTML_PAGE
   assert "No credentials are sent to this page" in HTML_PAGE
   assert "access_token" not in HTML_PAGE
   assert "MAPBOX_TOKEN" not in HTML_PAGE

@@ -24,6 +24,7 @@ from openpilot.selfdrive.navigation.route_profile import (
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_ADAPT_ACC
 
 FIXTURE_PATH = Path(__file__).resolve().parent / "tests" / "fixtures" / "route_fixture.json"
+V21_FIXTURE_PATH = Path(__file__).resolve().parent / "tests" / "fixtures" / "route_fixture_v21.json"
 DEFAULT_POLICY = "map_data_only"
 POLICIES = ("car_state_only", "map_data_only", "car_state_priority", "map_data_priority", "combined")
 
@@ -237,9 +238,11 @@ def build_preview_payload(route, annotation: dict | None, v_cruise_kph: float, a
 
 def route_for_request(start: dict, end: dict, v_cruise_kph: float, assumed_v_ego_kph: float,
                       policy: str, lookahead_factor: float, offset_ms: float) -> dict:
-  fixture = load_fixture()
   credentials = "backend only (not sent to the page)"
-  if fixture_matches(fixture, start, end):
+  for fixture_path in (FIXTURE_PATH, V21_FIXTURE_PATH):
+    fixture = load_fixture(fixture_path)
+    if not fixture_matches(fixture, start, end):
+      continue
     route, annotation = route_from_fixture(fixture)
     osm_data = fixture.get("osm_live") or {}
     osm = OsmLiveLimit(
@@ -249,7 +252,7 @@ def route_for_request(start: dict, end: dict, v_cruise_kph: float, assumed_v_ego
     )
     return build_preview_payload(route, annotation, v_cruise_kph, assumed_v_ego_kph, policy, lookahead_factor,
                                  offset_ms, osm, start, end,
-                                 status="Stored fixture route (no live route request).", credentials=credentials)
+                                 status=f"Stored {fixture['name']} route (no live route request).", credentials=credentials)
   try:
     route, annotation, live_status = fetch_route(start, end)
   except PreviewError as exc:
@@ -349,11 +352,11 @@ button:disabled { opacity:.55; cursor:wait; }
 <main>
   <section class="panel">
     <form id="form">
-      <label>Start latitude<input id="start_lat" value="37.775" step="any"></label>
-      <label>Start longitude<input id="start_lon" value="-122.42" step="any"></label>
-      <label>End latitude<input id="end_lat" value="37.83660281" step="any"></label>
-      <label>End longitude<input id="end_lon" value="-122.38447988" step="any"></label>
-      <label>Manual cruise (km/h)<input id="cruise_kph" value="80" step="any"></label>
+      <label>Start latitude<input id="start_lat" value="39.4918244" step="any"></label>
+      <label>Start longitude<input id="start_lon" value="-0.3353381" step="any"></label>
+      <label>End latitude<input id="end_lat" value="39.4866501" step="any"></label>
+      <label>End longitude<input id="end_lon" value="-0.3436407" step="any"></label>
+      <label>Manual cruise (km/h)<input id="cruise_kph" value="100" step="any"></label>
       <label>Assumed ego speed (km/h)<input id="assumed_kph" value="45" step="any"></label>
       <label>Resolver policy<select id="policy">
         <option value="map_data_only">map data only</option>
@@ -446,7 +449,7 @@ function renderMap(route) {
   box.appendChild(svg);
 }
 
-function drawSeries(ctx, values, distances, color, width, dash=[], chartW=900, chartH=300, maxKph=160) {
+function drawSeries(ctx, values, distances, color, width, dash=[], chartW=900, chartH=300, minKph=0, maxKph=160) {
   if (!values || values.length !== distances.length) return;
   ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
   let started = false;
@@ -454,7 +457,7 @@ function drawSeries(ctx, values, distances, color, width, dash=[], chartW=900, c
     if (values[i] === null) { started = false; continue; }
     const px = 52 + (distances[i] / distances[distances.length - 1]) * (chartW - 72);
     const kph = values[i] * 3.6;
-    const py = chartH - 34 - (Math.min(kph, maxKph) / maxKph) * (chartH - 58);
+    const py = chartH - 34 - ((kph - minKph) / (maxKph - minKph)) * (chartH - 58);
     if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
   }
   ctx.stroke(); ctx.restore();
@@ -474,20 +477,24 @@ function renderChart(data) {
   ctx.strokeStyle = '#2b3743'; ctx.fillStyle = '#9aa8b6'; ctx.font = '12px system-ui'; ctx.lineWidth = 1;
   const A = data.layers.A_posted.values_ms, B = data.layers.B_resolver.values_ms;
   const C = data.layers.C_desired.values_ms, D = data.layers.D_effective.values_ms;
-  const maxValueKph = Math.max(...[A, B, C, D].map(values => values.reduce((max, v) =>
+  const series = [A, B, C, D];
+  const minValueKph = Math.min(...series.map(values => values.reduce((min, v) =>
+    Number.isFinite(v) ? Math.min(min, v * 3.6) : min, Infinity)));
+  const maxValueKph = Math.max(...series.map(values => values.reduce((max, v) =>
     Number.isFinite(v) ? Math.max(max, v * 3.6) : max, 0)));
-  const maxKph = Math.max(160, Math.ceil(maxValueKph / 20) * 20);
-  for (let s = 0; s <= maxKph; s += 20) {
-    const py = cssH - 34 - (s / maxKph) * (cssH - 58);
+  const minKph = Number.isFinite(minValueKph) ? Math.max(0, Math.floor(minValueKph / 20) * 20) : 0;
+  const maxKph = Math.max(minKph + 20, Math.ceil(maxValueKph / 20) * 20);
+  for (let s = minKph; s <= maxKph; s += 20) {
+    const py = cssH - 34 - ((s - minKph) / (maxKph - minKph)) * (cssH - 58);
     ctx.beginPath(); ctx.moveTo(52, py); ctx.lineTo(cssW - 20, py); ctx.stroke();
     ctx.fillText(`${s} km/h`, 7, py + 4);
   }
   ctx.fillText('0', 40, cssH - 12);
   ctx.fillText(`${Math.round(distances[distances.length-1])} m`, cssW - 80, cssH - 12);
-  drawSeries(ctx, A, distances, '#c8d1da', 2.5, [5, 4], cssW, cssH, maxKph);
-  drawSeries(ctx, B, distances, '#f2a43a', 2.5, [2, 3], cssW, cssH, maxKph);
-  drawSeries(ctx, C, distances, '#42d392', 2.5, [], cssW, cssH, maxKph);
-  drawSeries(ctx, D, distances, '#5bc0eb', 3.5, [], cssW, cssH, maxKph);
+  drawSeries(ctx, A, distances, '#c8d1da', 2.5, [5, 4], cssW, cssH, minKph, maxKph);
+  drawSeries(ctx, B, distances, '#f2a43a', 2.5, [2, 3], cssW, cssH, minKph, maxKph);
+  drawSeries(ctx, C, distances, '#42d392', 2.5, [], cssW, cssH, minKph, maxKph);
+  drawSeries(ctx, D, distances, '#5bc0eb', 3.5, [], cssW, cssH, minKph, maxKph);
 }
 
 async function load(event) {
