@@ -45,3 +45,19 @@ Viewport: 536x240
 State: route status shows "destination set — requesting route" after selecting a result
 
 ![Destination set status](destination-search-set-status-536x240.png)
+
+## Validation
+
+Commands run and results:
+
+- `PYTHONPATH=opendbc_repo python3 -m pytest openpilot/selfdrive/navigation/tests/test_geocode.py openpilot/selfdrive/navigation/tests/test_destination.py openpilot/selfdrive/navigation/tests/test_route_status.py openpilot/selfdrive/ui/mici/tests/test_destination_search.py openpilot/selfdrive/ui/mici/tests/test_destination_dialog.py -q` → **34 passed**
+- `python3 -m ruff check openpilot/selfdrive/navigation/geocode.py openpilot/selfdrive/navigation/destination_search.py openpilot/selfdrive/navigation/tests/test_geocode.py openpilot/selfdrive/ui/mici/onroad/destination_dialog.py openpilot/selfdrive/ui/mici/tests/test_destination_search.py openpilot/selfdrive/ui/mici/tests/test_destination_dialog.py openpilot/system/ui/lib/application.py` → **All checks passed**
+- `git diff --check` → **clean**
+
+Steps skipped:
+
+- Full repository test/build suite was not run, per job constraints.
+- `test_navigation.py`, `test_route_speed_controller.py`, and the params-backed `test_route_profile.py` controller cases could not be collected on this host because the repository's prebuilt `openpilot/common/libparams_c.so` is device-architecture and fails to load; the existing destination and route-status navigation tests ran and passed.
+- Live Mapbox and Nominatim calls were not made; provider behavior is covered with the fake fetch in `test_geocode.py`.
+- Physical-device/manual UI verification and hosted/app-dev/staging verification were not performed. Dialog behavior was exercised with the local headless raylib fixture only.
+
