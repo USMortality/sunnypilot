@@ -1,8 +1,7 @@
-"""Coordinate destination dialog for the mici on-road view.
+"""Destination dialog for the mici on-road view.
 
-There is no place-search service in this stack, so V1 uses a small latitude/longitude picker built from the existing
-mici keyboard and card widgets.  The only storage is the existing NavDestination parameter, written through the shared
-navigation destination helper.
+Place search runs only on submit, off the render thread.  Raw latitude/longitude entry remains as a fallback.  The
+only storage is the existing NavDestination parameter, written through the shared navigation destination helper.
 """
 from __future__ import annotations
 
@@ -14,12 +13,18 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.navigation.destination import (
   InvalidDestination, clear_destination, destination_from_text, get_destination, set_destination,
 )
+from openpilot.selfdrive.navigation.geocode import current_position
 from openpilot.selfdrive.navigation.route_status import RouteState, RouteStatusTracker
+from openpilot.selfdrive.navigation.destination_search import (
+  DESTINATION_SET, MAX_RESULTS, DestinationSearch, result_value,
+)
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
+
+SEARCH_PRIVACY_NOTE = "no history saved"
 
 
 def _valid_latitude(text: str) -> bool:
@@ -46,11 +51,16 @@ class NavDestinationDialog(NavScroller):
   def __init__(self):
     super().__init__()
     self._status_tracker = RouteStatusTracker()
+    self._search = DestinationSearch()
+    self._last_query = ""
+    self._search_used = False
+    self._shown_results = ()
     self._error = ""
     destination = get_destination(ui_state.params)
     self._latitude = "" if destination is None else f"{destination['latitude']:.6f}"
     self._longitude = "" if destination is None else f"{destination['longitude']:.6f}"
 
+    self._search_button = BigButton("search", SEARCH_PRIVACY_NOTE)
     self._latitude_button = BigButton("latitude", self._latitude or "tap to enter")
     self._longitude_button = BigButton("longitude", self._longitude or "tap to enter")
     self._set_button = BigButton("set destination", "use these coordinates")
@@ -59,15 +69,80 @@ class NavDestinationDialog(NavScroller):
     self._posted = GreyBigButton("posted limit (legal)", "")
     self._resolver = GreyBigButton("speed-limit resolver", "")
 
+    self._result_buttons = []
+    for index in range(MAX_RESULTS):
+      button = BigButton("result", "")
+      button.set_click_callback(lambda index=index: self._select_result(index))
+      button.set_visible(False)
+      self._result_buttons.append(button)
+
+    self._search_button.set_click_callback(self._edit_search)
     self._latitude_button.set_click_callback(self._edit_latitude)
     self._longitude_button.set_click_callback(self._edit_longitude)
     self._set_button.set_click_callback(self._set_destination)
     self._clear_button.set_click_callback(self._clear)
 
     self._scroller.add_widgets([
-      self._latitude_button, self._longitude_button, self._set_button, self._clear_button,
-      self._status, self._posted, self._resolver,
+      self._search_button, *self._result_buttons, self._latitude_button, self._longitude_button,
+      self._set_button, self._clear_button, self._status, self._posted, self._resolver,
     ])
+
+  def _edit_search(self):
+    gui_app.push_widget(BigInputDialog("search place or address", default_text=self._last_query, minimum_length=3,
+                                      confirm_callback=self._on_search))
+
+  def _on_search(self, text: str):
+    query = text.strip()
+    if len(query) < 3:
+      return
+    self._last_query = query
+    self._search_used = True
+    near = None
+    try:
+      near = current_position(ui_state.sm)
+    except (AttributeError, KeyError, TypeError):
+      near = None
+    if self._search.start(query, near):
+      self._search_button.set_value(f'"{query}"')
+      self._sync_search()
+
+  def _sync_search(self):
+    self._search.update()
+    results = self._search.results
+    if results is not self._shown_results:
+      self._shown_results = results
+      self._show_results(results)
+
+  def _show_results(self, results):
+    for index, button in enumerate(self._result_buttons):
+      if index < len(results):
+        place = results[index]
+        button.set_text(place.name or place.address or "place")
+        button.set_value(result_value(place, self._search.near, ui_state.is_metric))
+        button.set_visible(True)
+      else:
+        button.set_visible(False)
+
+  def _select_result(self, index: int):
+    results = self._search.results
+    if not 0 <= index < len(results):
+      return
+    place = results[index]
+    try:
+      destination = self._search.select(index, lambda latitude, longitude: set_destination(
+        latitude, longitude, ui_state.params))
+    except (InvalidDestination, ValueError) as exc:
+      self._error = str(exc)
+      self._status.set_value(f"invalid coordinates — {self._error}")
+      return
+    if destination is None:
+      return
+    self._error = ""
+    self._latitude = f"{place.latitude:.6f}"
+    self._longitude = f"{place.longitude:.6f}"
+    self._latitude_button.set_value(self._latitude)
+    self._longitude_button.set_value(self._longitude)
+    self._status.set_value(DESTINATION_SET)
 
   def _edit_latitude(self):
     gui_app.push_widget(BigInputDialog("latitude", default_text=self._latitude, minimum_length=1,
@@ -96,10 +171,17 @@ class NavDestinationDialog(NavScroller):
       self._status.set_value(f"invalid coordinates — {self._error}")
       return
     self._error = ""
+    self._search.clear()
+    self._shown_results = ()
+    self._show_results(())
     self._status.set_value("destination set — requesting route")
 
   def _clear(self):
     clear_destination(ui_state.params)
+    self._search.clear()
+    self._shown_results = ()
+    self._show_results(())
+    self._search_button.set_value(SEARCH_PRIVACY_NOTE if not self._search_used else "tap to search for a place")
     self._latitude = self._longitude = ""
     self._latitude_button.set_value("tap to enter")
     self._longitude_button.set_value("tap to enter")
@@ -158,9 +240,14 @@ class NavDestinationDialog(NavScroller):
 
   def _update_state(self):
     super()._update_state()
+    self._sync_search()
     destination = get_destination(ui_state.params)
     status = self._status_tracker.update(destination, self._route_coordinates(), self._instruction_valid(), time.monotonic())
-    if self._error and status.state != RouteState.CLEARED:
+    if self._search.message == DESTINATION_SET and status.state != RouteState.SET:
+      self._search.dismiss_message()
+    if self._search.message is not None:
+      self._status.set_value(self._search.message)
+    elif self._error and status.state != RouteState.CLEARED:
       self._status.set_value(f"{status.message} — {self._error}")
     else:
       detail = f"{status.message} · {status.detail}" if status.detail else status.message
