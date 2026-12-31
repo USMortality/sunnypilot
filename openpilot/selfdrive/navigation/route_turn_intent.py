@@ -87,6 +87,9 @@ def build_desire_input(base_desire: int, hint: RouteTurnHint, desire_len: int) -
     vec_desire[base_desire] = 1
   elif hint.pulse != RouteTurn.none:
     vec_desire[hint.pulse] = 1
+  elif base_desire == 0:
+    # Preserve the existing encoding: Desire.none is the first one-hot entry, not an all-zero vector.
+    vec_desire[0] = 1
   return vec_desire
 
 
@@ -99,19 +102,19 @@ class RouteTurnIntent:
     self.stale_s = stale_s
     self.activation_distance_m = activation_distance_m
     self.passed_margin_m = passed_margin_m
-    self._route_initialized = False
     self._evaluated_route_id: str | None = None
     self._current_route_id: str | None = None
     self._armed = True
     self._active = RouteTurn.none
     self._last_distance: float | None = None
 
-  def _clear_maneuver(self) -> None:
-    self._armed = True
+  def _clear_maneuver(self, rearm: bool = True) -> None:
+    if rearm:
+      self._armed = True
     self._active = RouteTurn.none
     self._last_distance = None
 
-  def update_from_submaster(self, sm, now: float | None = None) -> RouteTurnHint:
+  def update_from_submaster(self, sm, now: float | None = None, base_desire: int = 0) -> RouteTurnHint:
     """Update from an openpilot SubMaster (or a test double with the same fields)."""
     now = time.monotonic() if now is None else now
     if self._current_route_id is None or sm.updated.get("navRoute", False):
@@ -127,22 +130,27 @@ class RouteTurnIntent:
       maneuver_type=instruction.maneuverType,
       maneuver_modifier=instruction.maneuverModifier,
       maneuver_distance=instruction.maneuverDistance,
+      base_desire=base_desire,
     )
 
   def update(self, now: float, received_at: float, route_id_value: str | None, instruction_valid: bool,
              maneuver_type: str | None, maneuver_modifier: str | None,
-             maneuver_distance: float) -> RouteTurnHint:
-    route_changed = self._route_initialized and route_id_value != self._evaluated_route_id
-    self._route_initialized = True
-    self._evaluated_route_id = route_id_value
+             maneuver_distance: float, base_desire: int = 0) -> RouteTurnHint:
+    # A route loss (None) is not a route change: keep the pulse state so the same maneuver does not re-pulse.
+    route_changed = route_id_value is not None and self._evaluated_route_id is not None and \
+                    route_id_value != self._evaluated_route_id
+    if route_id_value is not None:
+      self._evaluated_route_id = route_id_value
+
+    if route_changed:
+      # Clear for one update so a replaced/recomputed route cannot inherit the old maneuver's pulse.
+      self._clear_maneuver(rearm=True)
+      return RouteTurnHint()
 
     fresh = received_at > 0.0 and 0.0 <= now - received_at <= self.stale_s
     if not instruction_valid or not fresh or route_id_value is None:
-      self._clear_maneuver()
-      return RouteTurnHint()
-    if route_changed:
-      # Clear for one update so a replaced/recomputed route cannot inherit the old maneuver's pulse.
-      self._clear_maneuver()
+      # Clearing is required, but do not re-arm: a navigation dropout must not pulse the same maneuver again.
+      self._clear_maneuver(rearm=False)
       return RouteTurnHint()
 
     direction = direction_for_maneuver(maneuver_type, maneuver_modifier)
@@ -162,7 +170,10 @@ class RouteTurnIntent:
 
     if self._armed and -self.passed_margin_m <= distance <= self.activation_distance_m:
       self._active = direction
-      self._armed = False
-      return RouteTurnHint(direction=direction, pulse=direction)
+      if base_desire <= 0:
+        self._armed = False
+        return RouteTurnHint(direction=direction, pulse=direction)
+      # Hold the pulse until the driver/lane-change desire is idle instead of spending it this frame.
+      return RouteTurnHint(direction=direction)
 
     return RouteTurnHint(direction=self._active)

@@ -78,12 +78,12 @@ def test_route_turn_reaches_model_input_once_and_clears_after_passing():
     distance = 100.0 - i * 1.0
     sm.set_instruction("turn", "left", distance, now)
 
-    hint = intent.update_from_submaster(sm, now=now)
+    hint = intent.update_from_submaster(sm, now=now, base_desire=log.Desire.none)
     vec_desire = build_desire_input(log.Desire.none, hint, ModelConstants.DESIRE_LEN)
     model_input = model.run(vec_desire)
     if model_input[log.Desire.turnLeft] > .5:
       pulses.append(distance)
-    if cleared_at is None and distance < -TURN_PASSED_MARGIN_M and not vec_desire.any():
+    if cleared_at is None and distance < -TURN_PASSED_MARGIN_M and vec_desire[log.Desire.none] > .5:
       cleared_at = distance
 
   assert len(pulses) == 1
@@ -100,13 +100,13 @@ def test_stale_navigation_clears_model_input():
   sm.set_route([(0.0, 0.0), (0.0, 0.001)])
   sm.set_instruction("turn", "right", 30.0, now=100.0)
 
-  hint = intent.update_from_submaster(sm, now=100.0)
+  hint = intent.update_from_submaster(sm, now=100.0, base_desire=log.Desire.none)
   assert model.run(build_desire_input(log.Desire.none, hint, ModelConstants.DESIRE_LEN))[log.Desire.turnRight] > .5
 
   stale_now = 100.0 + NAV_INSTRUCTION_STALE_S + 0.1
-  hint = intent.update_from_submaster(sm, now=stale_now)
+  hint = intent.update_from_submaster(sm, now=stale_now, base_desire=log.Desire.none)
   model_input = model.run(build_desire_input(log.Desire.none, hint, ModelConstants.DESIRE_LEN))
-  assert not model_input.any()
+  assert model_input[log.Desire.none] > .5
 
 
 def test_route_change_mid_maneuver_clears_before_new_route_pulse():
@@ -132,6 +132,12 @@ def test_lane_change_desire_is_not_replaced_by_route_turn():
   sm.set_route([(0.0, 0.0), (0.0, 0.001)])
   sm.set_instruction("turn", "right", 30.0, now=100.0)
 
-  hint = intent.update_from_submaster(sm, now=100.0)
+  hint = intent.update_from_submaster(sm, now=100.0, base_desire=log.Desire.laneChangeLeft)
   vec_desire = build_desire_input(log.Desire.laneChangeLeft, hint, ModelConstants.DESIRE_LEN)
   assert int(np.argmax(vec_desire)) == log.Desire.laneChangeLeft
+
+  sm.new_frame()
+  sm.set_instruction("turn", "right", 29.0, now=100.05)
+  hint = intent.update_from_submaster(sm, now=100.05, base_desire=log.Desire.none)
+  vec_desire = build_desire_input(log.Desire.none, hint, ModelConstants.DESIRE_LEN)
+  assert int(np.argmax(vec_desire)) == log.Desire.turnRight

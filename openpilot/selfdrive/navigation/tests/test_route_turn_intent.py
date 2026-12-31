@@ -8,7 +8,7 @@ from openpilot.selfdrive.navigation.route_turn_intent import (
 
 
 def update(intent, distance, maneuver_type="turn", modifier="left", route="route-a",
-           now=100.0, age=0.0, valid=True):
+           now=100.0, age=0.0, valid=True, base_desire=log.Desire.none):
   return intent.update(
     now=now,
     received_at=now - age,
@@ -17,6 +17,7 @@ def update(intent, distance, maneuver_type="turn", modifier="left", route="route
     maneuver_type=maneuver_type,
     maneuver_modifier=modifier,
     maneuver_distance=distance,
+    base_desire=base_desire,
   )
 
 
@@ -74,19 +75,26 @@ def test_roundabout_without_direction_has_no_hint():
   assert all(hint == RouteTurnHint() for hint in hints)
 
 
-def test_invalid_instruction_clears_and_recovers():
+def test_invalid_instruction_clears_without_repulsing_the_same_maneuver():
   intent = RouteTurnIntent()
   assert update(intent, 30.0).pulse == RouteTurn.left
   assert update(intent, 20.0, valid=False).direction == RouteTurn.none
-  assert update(intent, 20.0).pulse == RouteTurn.left
+  assert update(intent, 20.0).pulse == RouteTurn.none
 
 
-def test_route_loss_clears_and_waits_for_the_route_to_return():
+def test_invalid_before_pulse_allows_pulse_after_recovery():
+  intent = RouteTurnIntent()
+  assert update(intent, 80.0).pulse == RouteTurn.none
+  assert update(intent, 30.0, valid=False).direction == RouteTurn.none
+  assert update(intent, 30.0).pulse == RouteTurn.left
+
+
+def test_route_loss_clears_without_repulsing_when_the_same_route_returns():
   intent = RouteTurnIntent()
   assert update(intent, 30.0).pulse == RouteTurn.left
   assert update(intent, 20.0, route=None).direction == RouteTurn.none
   assert update(intent, 20.0).direction == RouteTurn.none
-  assert update(intent, 20.0).pulse == RouteTurn.left
+  assert update(intent, 20.0).pulse == RouteTurn.none
 
 
 def test_stale_instruction_clears_before_the_freshness_bound():
@@ -95,6 +103,7 @@ def test_stale_instruction_clears_before_the_freshness_bound():
   assert update(intent, 20.0, now=100.0 + NAV_INSTRUCTION_STALE_S, age=NAV_INSTRUCTION_STALE_S).direction == RouteTurn.left
   assert update(intent, 20.0, now=100.0 + NAV_INSTRUCTION_STALE_S + 0.1,
                 age=NAV_INSTRUCTION_STALE_S + 0.1).direction == RouteTurn.none
+  assert update(intent, 20.0, now=100.0 + NAV_INSTRUCTION_STALE_S + 0.2).pulse == RouteTurn.none
 
 
 def test_route_change_mid_maneuver_clears_before_repulsing():
@@ -126,9 +135,19 @@ def test_same_maneuver_does_not_repulse_every_frame():
   assert TURN_ACTIVATION_DISTANCE_M - 0.5 <= distance <= TURN_ACTIVATION_DISTANCE_M
 
 
+def test_pulse_waits_until_driver_or_lane_change_desire_is_idle():
+  intent = RouteTurnIntent()
+  held = update(intent, 30.0, base_desire=log.Desire.laneChangeLeft)
+  assert held.direction == RouteTurn.left
+  assert held.pulse == RouteTurn.none
+  assert update(intent, 29.0, base_desire=log.Desire.none).pulse == RouteTurn.left
+  assert update(intent, 28.0, base_desire=log.Desire.none).pulse == RouteTurn.none
+
+
 def test_driver_and_lane_change_desires_take_precedence_over_route_hint():
   hint = RouteTurnHint(direction=RouteTurn.right, pulse=RouteTurn.right)
   assert np.argmax(build_desire_input(log.Desire.laneChangeLeft, hint, 8)) == log.Desire.laneChangeLeft
   assert np.argmax(build_desire_input(log.Desire.turnLeft, hint, 8)) == log.Desire.turnLeft
   assert np.argmax(build_desire_input(log.Desire.none, hint, 8)) == RouteTurn.right
-  assert not build_desire_input(log.Desire.none, RouteTurnHint(), 8).any()
+  # Keep the original Desire.none encoding when there is no route pulse.
+  assert np.argmax(build_desire_input(log.Desire.none, RouteTurnHint(), 8)) == log.Desire.none

@@ -418,7 +418,7 @@ def main(demo=False):
     traffic_convention = np.zeros(2)
     traffic_convention[int(is_rhd)] = 1
 
-    route_turn = route_turn_intent.update_from_submaster(sm)
+    route_turn = route_turn_intent.update_from_submaster(sm, base_desire=desire)
     vec_desire = build_desire_input(desire, route_turn, ModelConstants.DESIRE_LEN)
 
     # tracked dropped frames
