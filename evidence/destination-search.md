@@ -42,6 +42,6 @@ State: after tapping the first result, latitude and longitude cards are filled f
 Tested commit: `97dab4f946c443ac9596b28e1177f33b3b7145c9`
 Route: mici on-road destination dialog
 Viewport: 536x240
-State: route status shows "destination set - requesting route" after selecting a result
+State: route status shows "destination set — requesting route" after selecting a result
 
 ![Destination set status](destination-search-set-status-536x240.png)

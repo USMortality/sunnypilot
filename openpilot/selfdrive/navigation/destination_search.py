@@ -14,7 +14,7 @@ MAX_RESULTS = 5
 SEARCHING = "searching..."
 NO_RESULTS = "no results"
 SEARCH_UNAVAILABLE = "search unavailable (offline / service error)"
-DESTINATION_SET = "destination set - requesting route"
+DESTINATION_SET = "destination set — requesting route"
 ADDRESS_LIMIT = 48
 
 
