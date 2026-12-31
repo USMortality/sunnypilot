@@ -3,11 +3,11 @@
 Captured locally with a headless raylib fixture for the mici on-road destination dialog. The fixture stubs the
 submaster/params plumbing and supplies five deterministic search results; no network or device services were used.
 
-Tested commit: `0fd76cbdc7b5237c310ba5a44a2a3027ee72368b`
+Tested commit: `97dab4f946c443ac9596b28e1177f33b3b7145c9`
 
 ## Search card and privacy note
 
-Tested commit: `0fd76cbdc7b5237c310ba5a44a2a3027ee72368b`
+Tested commit: `97dab4f946c443ac9596b28e1177f33b3b7145c9`
 Route: mici on-road destination dialog (`NavDestinationDialog`, opened from the navigation panel's destination button)
 Viewport: 536x240
 State: initial search card, above latitude/longitude, with the one-line history note
@@ -16,14 +16,14 @@ State: initial search card, above latitude/longitude, with the one-line history 
 
 ## Populated result list
 
-Tested commit: `0fd76cbdc7b5237c310ba5a44a2a3027ee72368b`
+Tested commit: `97dab4f946c443ac9596b28e1177f33b3b7145c9`
 Route: mici on-road destination dialog
 Viewport: 536x240
 State: first result card after submitting "Karlsruhe Hbf", showing place name, short address and distance from the car
 
 ![Result card at 536x240](destination-search-results-536x240.png)
 
-Tested commit: `0fd76cbdc7b5237c310ba5a44a2a3027ee72368b`
+Tested commit: `97dab4f946c443ac9596b28e1177f33b3b7145c9`
 Route: mici on-road destination dialog
 Viewport: 1440x900
 State: populated result list with multiple place cards under the search card
@@ -32,14 +32,14 @@ State: populated result list with multiple place cards under the search card
 
 ## Destination set
 
-Tested commit: `0fd76cbdc7b5237c310ba5a44a2a3027ee72368b`
+Tested commit: `97dab4f946c443ac9596b28e1177f33b3b7145c9`
 Route: mici on-road destination dialog
 Viewport: 1440x900
 State: after tapping the first result, latitude and longitude cards are filled from that result
 
 ![Coordinates filled after selecting a result](destination-search-set-coordinates-1440x900.png)
 
-Tested commit: `0fd76cbdc7b5237c310ba5a44a2a3027ee72368b`
+Tested commit: `97dab4f946c443ac9596b28e1177f33b3b7145c9`
 Route: mici on-road destination dialog
 Viewport: 536x240
 State: route status shows "destination set - requesting route" after selecting a result
