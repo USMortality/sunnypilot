@@ -1,7 +1,8 @@
 """Destination dialog for the mici on-road view.
 
-Place search runs only on submit, off the render thread.  Raw latitude/longitude entry remains as a fallback.  The
-only storage is the existing NavDestination parameter, written through the shared navigation destination helper.
+Place search runs only on submit, off the render thread.  Queries and a coarse location bias are sent to the selected
+provider; only an in-memory recent-query cache is kept.  Raw latitude/longitude entry remains as a fallback.  The only
+stored destination is the existing NavDestination parameter, written through the shared navigation destination helper.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
 
-SEARCH_PRIVACY_NOTE = "no history saved"
+SEARCH_PRIVACY_NOTE = "online · not stored"
 
 
 def _valid_latitude(text: str) -> bool:
@@ -55,6 +56,7 @@ class NavDestinationDialog(NavScroller):
     self._last_query = ""
     self._search_used = False
     self._shown_results = ()
+    self._destination_set_seen = False
     self._error = ""
     destination = get_destination(ui_state.params)
     self._latitude = "" if destination is None else f"{destination['latitude']:.6f}"
@@ -103,6 +105,7 @@ class NavDestinationDialog(NavScroller):
     except (AttributeError, KeyError, TypeError):
       near = None
     if self._search.start(query, near):
+      self._destination_set_seen = False
       self._search_button.set_value(f'"{query}"')
       self._sync_search()
 
@@ -138,6 +141,7 @@ class NavDestinationDialog(NavScroller):
     if destination is None:
       return
     self._error = ""
+    self._destination_set_seen = False
     self._latitude = f"{place.latitude:.6f}"
     self._longitude = f"{place.longitude:.6f}"
     self._latitude_button.set_value(self._latitude)
@@ -186,6 +190,7 @@ class NavDestinationDialog(NavScroller):
     self._latitude_button.set_value("tap to enter")
     self._longitude_button.set_value("tap to enter")
     self._error = ""
+    self._destination_set_seen = False
     self._status_tracker = RouteStatusTracker()
     self._status.set_value("destination cleared — no active route")
 
@@ -243,7 +248,10 @@ class NavDestinationDialog(NavScroller):
     self._sync_search()
     destination = get_destination(ui_state.params)
     status = self._status_tracker.update(destination, self._route_coordinates(), self._instruction_valid(), time.monotonic())
-    if self._search.message == DESTINATION_SET and status.state != RouteState.SET:
+    if self._search.message == DESTINATION_SET and status.state == RouteState.SET:
+      self._destination_set_seen = True
+    elif self._search.message == DESTINATION_SET and (self._destination_set_seen or
+                                                      status.state in (RouteState.ACTIVE, RouteState.RECOMPUTED)):
       self._search.dismiss_message()
     if self._search.message is not None:
       self._status.set_value(self._search.message)

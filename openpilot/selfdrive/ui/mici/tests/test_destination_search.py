@@ -112,6 +112,39 @@ def test_short_queries_do_not_start_a_search():
   assert controller.busy is False
 
 
+def test_a_search_submitted_while_busy_runs_after_the_current_one():
+  first_started = threading.Event()
+  second_started = threading.Event()
+  release_first = threading.Event()
+  release_second = threading.Event()
+
+  def search_fn(query, near=None):
+    if query == "first":
+      first_started.set()
+      release_first.wait(1.0)
+      return [Place("First result", "First, Karlsruhe", 49.0, 8.4, "nominatim")]
+    second_started.set()
+    release_second.wait(1.0)
+    return [Place("Second result", "Second, Karlsruhe", 49.0, 8.4, "nominatim")]
+
+  controller = DestinationSearch(search_fn)
+  assert controller.start("first") is True
+  assert first_started.wait(1.0)
+
+  assert controller.start("second") is True
+  assert controller.message == SEARCHING
+  release_first.set()
+  controller._thread.join(timeout=1.0)
+  controller.update()
+
+  assert second_started.wait(1.0)
+  assert controller.results == ()
+  release_second.set()
+  controller._thread.join(timeout=1.0)
+  controller.update()
+  assert [result.name for result in controller.results] == ["Second result"]
+
+
 def test_clear_removes_results_and_ignores_an_in_flight_search():
   release = threading.Event()
 

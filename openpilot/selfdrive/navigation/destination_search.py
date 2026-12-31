@@ -48,6 +48,7 @@ class DestinationSearch:
     self._lock = threading.Lock()
     self._thread: threading.Thread | None = None
     self._pending: list[Place] | SearchError | None = None
+    self._queued: tuple[str, tuple[float, float] | None] | None = None
     self._generation = 0
     self._results: tuple[Place, ...] = ()
     self._message: str | None = None
@@ -76,8 +77,20 @@ class DestinationSearch:
 
   def start(self, query: str, near: tuple[float, float] | None = None) -> bool:
     query = query.strip()
-    if len(query) < 3 or self.busy:
+    if len(query) < 3:
       return False
+    if self.busy:
+      # Keep the latest submitted query; the running search's result is discarded when it finishes.
+      self._queued = (query, near)
+      self._query = query
+      self._near = near
+      self._message = SEARCHING
+      self._generation += 1
+      return True
+    self._begin(query, near)
+    return True
+
+  def _begin(self, query: str, near: tuple[float, float] | None) -> None:
     self._generation += 1
     self._query = query
     self._near = near
@@ -86,7 +99,6 @@ class DestinationSearch:
     self._pending = None
     self._thread = threading.Thread(target=self._run, args=(query, near, self._generation), daemon=True)
     self._thread.start()
-    return True
 
   def _run(self, query: str, near: tuple[float, float] | None, generation: int) -> None:
     try:
@@ -102,6 +114,11 @@ class DestinationSearch:
     if thread is None or thread.is_alive():
       return
     self._thread = None
+    if self._queued is not None:
+      query, near = self._queued
+      self._queued = None
+      self._begin(query, near)
+      return
     with self._lock:
       result, self._pending = self._pending, None
     if isinstance(result, SearchError):
@@ -130,5 +147,6 @@ class DestinationSearch:
     self._generation += 1
     self._thread = None
     self._pending = None
+    self._queued = None
     self._results = ()
     self._message = None
