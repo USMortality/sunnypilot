@@ -20,7 +20,9 @@ from openpilot.selfdrive.navigation.destination_search import (
   DESTINATION_SET, MAX_RESULTS, DestinationSearch, result_value,
 )
 from openpilot.selfdrive.navigation.route_status import RouteState, RouteStatusTracker
-from openpilot.selfdrive.navigation.route_turn_intent import ROUTE_TURN_HINTS_PARAM, RouteTurnHintsToggle
+from openpilot.selfdrive.navigation.route_turn_intent import (
+  RouteTurnHintsToggle, write_route_turn_hints_enabled,
+)
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import FontWeight, TextAlignment, TextAlignmentVertical, gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -277,7 +279,7 @@ class NavigationLayout(Widget):
     self._status_notice = tr("destination cleared — no active route")
 
   def _on_route_turn_hints_toggled(self, enabled: bool) -> None:
-    ui_state.params.put(ROUTE_TURN_HINTS_PARAM, enabled)
+    write_route_turn_hints_enabled(ui_state.params, enabled)
 
   def _on_route_speed_toggled(self, enabled: bool) -> None:
     ui_state.params.put("SmartCruiseControlRoute", enabled)

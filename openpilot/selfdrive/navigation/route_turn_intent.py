@@ -11,6 +11,9 @@ retrained checkpoint.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
+from pathlib import Path
+import tempfile
 import time
 from enum import IntEnum
 
@@ -130,10 +133,18 @@ class RouteTurnHintsToggle:
       try:
         value = self._params.get(ROUTE_TURN_HINTS_PARAM)
       except Exception:
-        return True
+        return self._read_path()
+    except Exception:
+      # Source-only updates can precede rebuilding libparams_c with the new key.
+      return self._read_path()
+    return route_turn_hints_enabled_from_value(value)
+
+  def _read_path(self) -> bool:
+    try:
+      value = Path(self._params.get_param_path(ROUTE_TURN_HINTS_PARAM)).read_bytes().strip()
     except Exception:
       return True
-    return route_turn_hints_enabled_from_value(value)
+    return route_turn_hints_enabled_from_value(value if value else None)
 
   def enabled(self, now: float | None = None) -> bool:
     now = time.monotonic() if now is None else now
@@ -141,6 +152,33 @@ class RouteTurnHintsToggle:
       self._enabled = self._read()
       self._last_read = now
     return self._enabled
+
+
+def write_route_turn_hints_enabled(params, enabled: bool) -> None:
+  """Persist the toggle, including on a device whose prebuilt Params library lacks the new key."""
+  try:
+    params.put(ROUTE_TURN_HINTS_PARAM, bool(enabled))
+    return
+  except Exception as original_error:
+    try:
+      path = Path(params.get_param_path(ROUTE_TURN_HINTS_PARAM))
+      fd, temporary_path = tempfile.mkstemp(prefix=".tmp_route_turn_hints_", dir=path.parent)
+      try:
+        with os.fdopen(fd, "wb") as temporary:
+          temporary.write(b"1" if enabled else b"0")
+          temporary.flush()
+          os.fsync(temporary.fileno())
+        os.replace(temporary_path, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+          os.fsync(directory_fd)
+        finally:
+          os.close(directory_fd)
+      finally:
+        if os.path.exists(temporary_path):
+          os.unlink(temporary_path)
+    except Exception:
+      raise original_error
 
 
 def build_route_turn_desire_input(intent: RouteTurnIntent, sm, base_desire: int, enabled: bool,
