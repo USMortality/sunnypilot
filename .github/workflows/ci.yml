@@ -1,0 +1,50 @@
+name: Code Quality
+
+on:
+  pull_request_target:
+  push:
+    branches:
+      - ben5
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # Do not let code from a fork execute on the persistent self-hosted runner.
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install lint dependencies
+        run: python -m pip install ruff==0.12.11
+
+      - name: Lint changed Python files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" == "$HEAD_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            BASE_SHA="$(git rev-parse "${HEAD_SHA}^")"
+          fi
+          mapfile -d '' python_files < <(git diff --name-only -z "$BASE_SHA" "$HEAD_SHA" -- '*.py')
+          if ((${#python_files[@]})); then
+            ruff check "${python_files[@]}"
+          else
+            echo 'No changed Python files to lint.'
+          fi
