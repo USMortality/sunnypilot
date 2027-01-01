@@ -38,7 +38,7 @@ WIDE_CAM_MAX_SPEED = 5.0  # m/s (11 mph)
 ROAD_CAM_MIN_SPEED = 10.0  # m/s (22 mph)
 INF_POINT = np.array([1000.0, 0.0, 0.0])
 NAVIGATION_PANEL_WIDTH = 520
-SWIPE_THRESHOLD = 120
+SWIPE_THRESHOLD = 80
 SWIPE_VERTICAL_TOLERANCE = 90
 
 
@@ -96,7 +96,7 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     rl.begin_scissor_mode(
       int(self._content_rect.x),
       int(self._content_rect.y),
-      int(self._content_rect.width),
+      int(rect.width - 2 * UI_BORDER_SIZE),
       int(self._content_rect.height)
     )
 
@@ -136,7 +136,7 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
       dx, dy = end_x - start_x, end_y - start_y
       if abs(dx) >= SWIPE_THRESHOLD and abs(dy) <= SWIPE_VERTICAL_TOLERANCE:
         if ui_state.navigation_enabled and ui_state.nav_destination_set:
-          self._navigation_collapsed = dx > 0
+          self._navigation_collapsed = not self._navigation_collapsed
       elif abs(dx) < 30 and abs(dy) < 30 and self._click_callback is not None:
         self._click_callback()
       self._touch_start = None
