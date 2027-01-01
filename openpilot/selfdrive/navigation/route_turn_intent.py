@@ -28,6 +28,12 @@ TURN_PASSED_MARGIN_M = 5.0
 # A distance jump this large means navd moved to the next maneuver without a route change (or the fix jumped).
 TURN_MANEUVER_RESET_JUMP_M = 25.0
 
+# Persistent user toggle. Missing or unreadable values keep route hints enabled so upgraded devices keep the
+# behavior from before the toggle existed.
+ROUTE_TURN_HINTS_PARAM = "RouteTurnHintsToModel"
+# modeld's hot loop reads the toggle through this cache instead of hitting Params every frame.
+ROUTE_TURN_HINTS_REFRESH_S = 1.0
+
 # Values match log.Desire.turnLeft/turnRight, which keeps the model-facing one-hot mapping trivial.
 class RouteTurn(IntEnum):
   none = 0
@@ -91,6 +97,61 @@ def build_desire_input(base_desire: int, hint: RouteTurnHint, desire_len: int) -
     # Preserve the existing encoding: Desire.none is the first one-hot entry, not an all-zero vector.
     vec_desire[0] = 1
   return vec_desire
+
+
+def route_turn_hints_enabled_from_value(value) -> bool:
+  """Interpret the stored toggle value; missing or unreadable values keep hints enabled."""
+  if value is None:
+    return True
+  if isinstance(value, bytes):
+    try:
+      value = value.decode("utf-8")
+    except UnicodeDecodeError:
+      return True
+  if isinstance(value, str):
+    return value.strip().lower() not in ("", "0", "false", "off", "no")
+  return bool(value)
+
+
+class RouteTurnHintsToggle:
+  """Cached Params gate for route turn hints, defaulting to enabled when the key is absent."""
+
+  def __init__(self, params, refresh_s: float = ROUTE_TURN_HINTS_REFRESH_S):
+    self._params = params
+    self._refresh_s = refresh_s
+    self._enabled = True
+    self._last_read: float | None = None
+
+  def _read(self) -> bool:
+    try:
+      value = self._params.get(ROUTE_TURN_HINTS_PARAM, return_default=True)
+    except TypeError:
+      # Test doubles and older Params builds may not support return_default.
+      try:
+        value = self._params.get(ROUTE_TURN_HINTS_PARAM)
+      except Exception:
+        return True
+    except Exception:
+      return True
+    return route_turn_hints_enabled_from_value(value)
+
+  def enabled(self, now: float | None = None) -> bool:
+    now = time.monotonic() if now is None else now
+    if self._last_read is None or now - self._last_read >= self._refresh_s:
+      self._enabled = self._read()
+      self._last_read = now
+    return self._enabled
+
+
+def build_route_turn_desire_input(intent: RouteTurnIntent, sm, base_desire: int, enabled: bool,
+                                  desire_len: int, now: float | None = None) -> np.ndarray:
+  """Model desire input with the route pulse applied only while the toggle is enabled.
+
+  The intent is still updated while disabled so a later re-enable does not inject a pulse for a maneuver that became
+  eligible during the disabled period.  With no pulse, the driver/lane-change desire encoding is unchanged.
+  """
+  hint = intent.update_from_submaster(sm, now=now, base_desire=base_desire)
+  return build_desire_input(base_desire, hint if enabled else RouteTurnHint(), desire_len)
 
 
 class RouteTurnIntent:

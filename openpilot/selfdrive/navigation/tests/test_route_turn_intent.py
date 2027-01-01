@@ -2,9 +2,19 @@ import numpy as np
 
 from openpilot.cereal import log
 from openpilot.selfdrive.navigation.route_turn_intent import (
-  NAV_INSTRUCTION_STALE_S, TURN_ACTIVATION_DISTANCE_M, TURN_PASSED_MARGIN_M, RouteTurn, RouteTurnHint,
-  RouteTurnIntent, build_desire_input, direction_for_maneuver,
+  NAV_INSTRUCTION_STALE_S, ROUTE_TURN_HINTS_PARAM, TURN_ACTIVATION_DISTANCE_M, TURN_PASSED_MARGIN_M, RouteTurn,
+  RouteTurnHint, RouteTurnHintsToggle, RouteTurnIntent, build_desire_input, direction_for_maneuver,
 )
+
+
+class FakeParams:
+  def __init__(self, values=None):
+    self.values = dict(values or {})
+
+  def get(self, key, return_default=False):
+    if key in self.values:
+      return self.values[key]
+    return "1" if return_default else None
 
 
 def update(intent, distance, maneuver_type="turn", modifier="left", route="route-a",
@@ -151,3 +161,26 @@ def test_driver_and_lane_change_desires_take_precedence_over_route_hint():
   assert np.argmax(build_desire_input(log.Desire.none, hint, 8)) == RouteTurn.right
   # Keep the original Desire.none encoding when there is no route pulse.
   assert np.argmax(build_desire_input(log.Desire.none, RouteTurnHint(), 8)) == log.Desire.none
+
+
+def test_route_turn_hints_toggle_defaults_enabled_when_key_is_absent():
+  gate = RouteTurnHintsToggle(FakeParams())
+  assert gate.enabled(now=10.0) is True
+
+
+def test_route_turn_hints_toggle_reads_stored_disabled_value_and_caches():
+  params = FakeParams({ROUTE_TURN_HINTS_PARAM: "0"})
+  gate = RouteTurnHintsToggle(params)
+
+  assert gate.enabled(now=10.0) is False
+  params.values[ROUTE_TURN_HINTS_PARAM] = "1"
+  assert gate.enabled(now=10.5) is False  # cached until the refresh interval elapses
+  assert gate.enabled(now=11.0) is True
+
+
+def test_route_turn_hints_toggle_treats_unreadable_params_as_enabled():
+  class UnreadableParams:
+    def get(self, *args, **kwargs):
+      raise RuntimeError("params unavailable")
+
+  assert RouteTurnHintsToggle(UnreadableParams()).enabled(now=10.0) is True

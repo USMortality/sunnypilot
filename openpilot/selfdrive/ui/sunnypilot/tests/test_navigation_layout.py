@@ -55,6 +55,7 @@ from openpilot.selfdrive.navigation.destination_search import (
   DESTINATION_SET, MAX_RESULTS, NO_RESULTS, SEARCH_UNAVAILABLE, SEARCHING,
 )
 from openpilot.selfdrive.navigation.geocode import Place, SearchError
+from openpilot.selfdrive.navigation.route_turn_intent import ROUTE_TURN_HINTS_PARAM
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings import navigation
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.navigation import NavigationLayout
 from openpilot.system.ui.lib.application import gui_app
@@ -222,3 +223,19 @@ def test_latitude_longitude_fallback_writes_through_set_destination(gui):
   assert get_destination(fake_params) == {"latitude": 49.002, "longitude": 8.4037}
   assert layout._status_item.action_item.text == DESTINATION_SET
   assert not any(row.is_visible for row in layout._result_rows)
+
+
+def test_route_turn_hints_toggle_defaults_on_and_persists(gui):
+  layout = NavigationLayout(search_fn=lambda query, near=None: [])
+  toggle = layout._route_turn_hints_toggle.action_item
+  assert toggle.get_state() is True
+
+  layout._on_route_turn_hints_toggled(False)
+  assert fake_params.values[ROUTE_TURN_HINTS_PARAM] is False
+
+  reopened = NavigationLayout(search_fn=lambda query, near=None: [])
+  assert reopened._route_turn_hints_toggle.action_item.get_state() is False
+
+  fake_params.values[ROUTE_TURN_HINTS_PARAM] = "1"
+  reopened.show_event()
+  assert reopened._route_turn_hints_toggle.action_item.get_state() is True

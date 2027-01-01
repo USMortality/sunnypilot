@@ -7,12 +7,13 @@ See the LICENSE.md file in the root directory for more details.
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.navigation.route_turn_intent import (
-  NAV_INSTRUCTION_STALE_S, TURN_ACTIVATION_DISTANCE_M, TURN_PASSED_MARGIN_M, RouteTurn, RouteTurnIntent,
-  build_desire_input,
+  NAV_INSTRUCTION_STALE_S, ROUTE_TURN_HINTS_PARAM, TURN_ACTIVATION_DISTANCE_M, TURN_PASSED_MARGIN_M, RouteTurn,
+  RouteTurnHintsToggle, RouteTurnIntent, build_desire_input, build_route_turn_desire_input,
 )
 
 
@@ -49,6 +50,16 @@ class FakeSubMaster:
     self.valid["navInstruction"] = True
     self.updated["navInstruction"] = True
     self.recv_time["navInstruction"] = now
+
+
+class FakeParams:
+  def __init__(self, values=None):
+    self.values = dict(values or {})
+
+  def get(self, key, return_default=False):
+    if key in self.values:
+      return self.values[key]
+    return "1" if return_default else None
 
 
 class FakeDesireModelInput:
@@ -141,3 +152,70 @@ def test_lane_change_desire_is_not_replaced_by_route_turn():
   hint = intent.update_from_submaster(sm, now=100.05, base_desire=log.Desire.none)
   vec_desire = build_desire_input(log.Desire.none, hint, ModelConstants.DESIRE_LEN)
   assert int(np.argmax(vec_desire)) == log.Desire.turnRight
+
+
+def test_route_turn_hints_default_to_enabled_when_key_is_absent():
+  sm = FakeSubMaster()
+  intent = RouteTurnIntent()
+  gate = RouteTurnHintsToggle(FakeParams())
+  sm.set_route([(0.0, 0.0), (0.0, 0.001)])
+  sm.set_instruction("turn", "left", 30.0, now=100.0)
+
+  assert gate.enabled(now=100.0) is True
+  vec_desire = build_route_turn_desire_input(intent, sm, log.Desire.none, gate.enabled(now=100.0),
+                                             ModelConstants.DESIRE_LEN, now=100.0)
+  assert int(np.argmax(vec_desire)) == log.Desire.turnLeft
+
+
+def test_enabled_route_turn_hints_inject_one_pulse_per_maneuver():
+  sm = FakeSubMaster()
+  intent = RouteTurnIntent()
+  gate = RouteTurnHintsToggle(FakeParams({ROUTE_TURN_HINTS_PARAM: "1"}))
+  sm.set_route([(0.0, 0.0), (0.0, 0.001)])
+
+  pulses = []
+  for i in range(200):
+    sm.new_frame()
+    now = 1000.0 + i * 0.05
+    distance = 100.0 - i * 1.0
+    sm.set_instruction("turn", "left", distance, now)
+    vec_desire = build_route_turn_desire_input(intent, sm, log.Desire.none, gate.enabled(now=now),
+                                               ModelConstants.DESIRE_LEN, now=now)
+    if vec_desire[log.Desire.turnLeft] > .5:
+      pulses.append(distance)
+
+  assert len(pulses) == 1
+  assert np.isclose(pulses[0], TURN_ACTIVATION_DISTANCE_M)
+
+
+def pre_route_turn_desire(base_desire: int) -> np.ndarray:
+  """The model desire one-hot from before route turn hints existed."""
+  vec_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
+  if 0 <= base_desire < ModelConstants.DESIRE_LEN:
+    vec_desire[base_desire] = 1
+  return vec_desire
+
+
+@pytest.mark.parametrize("base_desire", [
+  log.Desire.none,
+  log.Desire.laneChangeLeft,
+  log.Desire.laneChangeRight,
+  log.Desire.turnLeft,
+  log.Desire.turnRight,
+])
+def test_disabled_route_turn_hints_preserve_driver_desire(base_desire):
+  sm = FakeSubMaster()
+  intent = RouteTurnIntent()
+  gate = RouteTurnHintsToggle(FakeParams({ROUTE_TURN_HINTS_PARAM: "0"}))
+  sm.set_route([(0.0, 0.0), (0.0, 0.001)])
+  sm.set_instruction("turn", "right", 30.0, now=100.0)
+
+  assert gate.enabled(now=100.0) is False
+  vec_desire = build_route_turn_desire_input(intent, sm, base_desire, gate.enabled(now=100.0),
+                                             ModelConstants.DESIRE_LEN, now=100.0)
+
+  np.testing.assert_array_equal(vec_desire, pre_route_turn_desire(base_desire))
+  if base_desire == log.Desire.none:
+    # The eligible right turn must not leak into the model desire while the toggle is off.
+    assert vec_desire[log.Desire.turnRight] == 0
+    assert vec_desire[log.Desire.none] == 1

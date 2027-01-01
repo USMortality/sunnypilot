@@ -17,6 +17,15 @@ State: initial search screen with the place-search entry, one-line online/not-st
 
 ![3X navigation search screen](navigation-panel-search-2160x1080.png)
 
+## Route turn hints toggle
+
+Tested commit: `fad67b87a2ac9ff9bdcf4a37b180f89f325b8af4`
+Route: 3X Settings > Navigation panel (NavigationLayout destination screen)
+Viewport: 2160x1080
+State: default enabled state after opening the panel; the "Route turn hints to model" toggle sits directly below the place-search entry and privacy note, above the status and destination coordinate controls
+
+![3X navigation route turn hints toggle](navigation-panel-route-turn-hints-2160x1080.png)
+
 ## Populated result list
 
 Tested commit: `fde0d5002a1dc44f66ac921026b83f99ef5d570b`
@@ -47,10 +56,11 @@ State: after tapping the first result, latitude and longitude fields are filled 
 Commands run and results:
 
 - `PYTHONPATH=<local>/pydeps:.:opendbc_repo python3 -m pytest openpilot/selfdrive/navigation/tests/test_geocode.py openpilot/selfdrive/navigation/tests/test_destination.py openpilot/selfdrive/navigation/tests/test_route_status.py openpilot/selfdrive/ui/mici/tests/test_destination_search.py openpilot/selfdrive/ui/mici/tests/test_destination_dialog.py openpilot/selfdrive/ui/sunnypilot/tests/test_navigation_layout.py -q` → **40 passed**
-- `PYTHONPATH=<local>/pydeps python3 -m pytest openpilot/selfdrive/ui/sunnypilot/tests/test_navigation_layout.py -q` → **6 passed**
-- `ruff check openpilot/selfdrive/ui/sunnypilot/layouts/settings/navigation.py openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py openpilot/selfdrive/ui/sunnypilot/tests/test_navigation_layout.py` → **All checks passed**
+- `PYTHONPATH=<local>/pydeps python3 -m pytest openpilot/selfdrive/ui/sunnypilot/tests/test_navigation_layout.py -q` → **7 passed**
+- `PYTHONPATH=.:opendbc_repo python3 -m pytest openpilot/selfdrive/navigation/tests/test_route_turn_intent.py openpilot/sunnypilot/modeld_v2/tests/test_route_turn_intent.py -q` → **29 passed**
+- `ruff check openpilot/selfdrive/ui/sunnypilot/layouts/settings/navigation.py openpilot/selfdrive/ui/sunnypilot/layouts/settings/settings.py openpilot/selfdrive/ui/sunnypilot/tests/test_navigation_layout.py openpilot/selfdrive/navigation/route_turn_intent.py openpilot/selfdrive/navigation/tests/test_route_turn_intent.py openpilot/selfdrive/modeld/modeld.py openpilot/sunnypilot/modeld_v2/modeld.py openpilot/sunnypilot/modeld_v2/tests/test_route_turn_intent.py` → **All checks passed**
 - `git diff --check` → **clean**
-- Local headless raylib capture script → four screenshots committed above
+- Local headless raylib capture script → five screenshots committed above, including the route turn hints toggle
 
 Steps skipped:
 
