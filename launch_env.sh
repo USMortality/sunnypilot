@@ -11,3 +11,12 @@ if [ -z "$AGNOS_VERSION" ]; then
 fi
 
 export STAGING_ROOT="/data/safe_staging"
+
+# Load device-local credentials without tracking them in git.
+ENV_FILE="${BASH_SOURCE[0]%/*}/.env"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  source "$ENV_FILE"
+  set +a
+fi
+unset ENV_FILE
