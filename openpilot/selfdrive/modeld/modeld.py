@@ -45,7 +45,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
-from openpilot.selfdrive.navigation.route_turn_intent import RouteTurnIntent, build_desire_input
+from openpilot.selfdrive.navigation.route_turn_intent import RouteTurnHintsToggle, RouteTurnIntent, build_route_turn_desire_input
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.modeld_v2.camera_offset_helper import CameraOffsetHelper
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
@@ -358,6 +358,7 @@ def main(demo=False):
 
   DH = DesireHelper()
   route_turn_intent = RouteTurnIntent()
+  route_turn_hints = RouteTurnHintsToggle(params)
   RELC = RoadEdgeLaneChangeController()
   camera_offset_helper = CameraOffsetHelper()
 
@@ -418,8 +419,8 @@ def main(demo=False):
     traffic_convention = np.zeros(2)
     traffic_convention[int(is_rhd)] = 1
 
-    route_turn = route_turn_intent.update_from_submaster(sm, base_desire=desire)
-    vec_desire = build_desire_input(desire, route_turn, ModelConstants.DESIRE_LEN)
+    vec_desire = build_route_turn_desire_input(route_turn_intent, sm, desire, route_turn_hints.enabled(),
+                                                ModelConstants.DESIRE_LEN)
 
     # tracked dropped frames
     vipc_dropped_frames = max(0, meta_main.frame_id - last_vipc_frame_id - 1)
