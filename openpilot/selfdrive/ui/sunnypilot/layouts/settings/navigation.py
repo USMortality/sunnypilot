@@ -20,6 +20,7 @@ from openpilot.selfdrive.navigation.destination_search import (
   DESTINATION_SET, MAX_RESULTS, DestinationSearch, result_value,
 )
 from openpilot.selfdrive.navigation.route_status import RouteState, RouteStatusTracker
+from openpilot.selfdrive.navigation.route_turn_intent import ROUTE_TURN_HINTS_PARAM, RouteTurnHintsToggle
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import FontWeight, TextAlignment, TextAlignmentVertical, gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -29,7 +30,7 @@ from openpilot.system.ui.widgets import DialogResult, Widget
 from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.label import Label, gui_label
 from openpilot.system.ui.widgets.list_view import (
-  BUTTON_HEIGHT, BUTTON_WIDTH, ITEM_TEXT_VALUE_COLOR, TEXT_PADDING, ButtonAction, ListItem, button_item, text_item,
+  BUTTON_HEIGHT, BUTTON_WIDTH, ITEM_TEXT_VALUE_COLOR, TEXT_PADDING, ButtonAction, ListItem, button_item, text_item, toggle_item,
 )
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
@@ -100,6 +101,14 @@ class _ResultRow(ListItem):
     self._row_clicked()
 
 
+def _stored_route_turn_hints_enabled() -> bool:
+  return RouteTurnHintsToggle(ui_state.params).enabled()
+
+
+def _stored_route_speed_enabled() -> bool:
+  return ui_state.params.get_bool("SmartCruiseControlRoute")
+
+
 class NavigationLayout(Widget):
   def __init__(self, search_fn: Callable[..., object] | None = None):
     super().__init__()
@@ -117,6 +126,18 @@ class NavigationLayout(Widget):
     )
     self._search_item.action_item.set_value(lambda: self._last_query or tr("place or address"))
     self._privacy_note = _OneLineNote(tr(SEARCH_PRIVACY_NOTE))
+    self._route_turn_hints_toggle = toggle_item(
+      tr("Route turn hints to model"),
+      tr("Use upcoming left and right route maneuvers as a one-frame desire hint to the driving model."),
+      initial_state=_stored_route_turn_hints_enabled(),
+      callback=self._on_route_turn_hints_toggled,
+    )
+    self._route_speed_toggle = toggle_item(
+      tr("Smart Cruise Control - Route"),
+      tr("Use route geometry to slow for curves, and combine with available route speed limits when Speed Limit Assist or Auto is active."),
+      initial_state=_stored_route_speed_enabled(),
+      callback=self._on_route_speed_toggled,
+    )
     self._status_item = text_item(tr("Status"), lambda: self._status_text)
 
     self._result_rows = []
@@ -130,6 +151,8 @@ class NavigationLayout(Widget):
     items = [
       self._search_item,
       self._privacy_note,
+      self._route_turn_hints_toggle,
+      self._route_speed_toggle,
       self._status_item,
       *self._result_rows,
       self._clear_item,
@@ -253,6 +276,12 @@ class NavigationLayout(Widget):
     self._route_status = RouteStatusTracker()
     self._status_notice = tr("destination cleared — no active route")
 
+  def _on_route_turn_hints_toggled(self, enabled: bool) -> None:
+    ui_state.params.put(ROUTE_TURN_HINTS_PARAM, enabled)
+
+  def _on_route_speed_toggled(self, enabled: bool) -> None:
+    ui_state.params.put("SmartCruiseControlRoute", enabled)
+
   def _update_state(self):
     self._sync_search()
 
@@ -262,3 +291,5 @@ class NavigationLayout(Widget):
   def show_event(self):
     self._scroller.show_event()
     self._sync_search()
+    self._route_turn_hints_toggle.action_item.set_state(_stored_route_turn_hints_enabled())
+    self._route_speed_toggle.action_item.set_state(_stored_route_speed_enabled())
