@@ -68,7 +68,7 @@ class NavigationPanel(Widget):
   def map_ready(self):
     return self._texture is not None and 0 <= rl.get_time() - self._frame_time < STALE_SECONDS
 
-  def _draw_status(self, rect):
+  def _draw_status(self, rect, scale: float):
     """What the map is waiting on, in place of the map."""
     statuses = (
       ('GPS fix', latest_gps_source(ui_state.sm) is not None),
@@ -76,11 +76,13 @@ class NavigationPanel(Widget):
       ('Map frames', self.map_ready),
     )
     for i, (name, ok) in enumerate(statuses):
-      gui_label(rl.Rectangle(rect.x + 10, rect.y + 12 + i * 28, rect.width - 20, 26), f'{name}: {"yes" if ok else "no"}', 22,
+      gui_label(rl.Rectangle(rect.x + 10 * scale, rect.y + 12 * scale + i * 28 * scale,
+                             rect.width - 20 * scale, 26 * scale), f'{name}: {"yes" if ok else "no"}', round(22 * scale),
                 self._accent if ok else self._muted, FontWeight.MEDIUM, alignment_vertical=TextAlignmentVertical.TOP)
 
   def _render(self, rect):
     x, y = rect.x, rect.y
+    scale = max(1.0, min(2.0, rect.width / PANEL_WIDTH))
     rl.draw_rectangle_rec(rect, rl.Color(7, 13, 18, 255))
     instruction = ui_state.sm['navInstruction']
     if self.routing:
@@ -91,33 +93,43 @@ class NavigationPanel(Widget):
         shape = [(0, 14), (0, -12), (-6, -5), (0, -12), (6, -5)]
       else:
         shape = [(-flip*9, 14), (-flip*9, -4), (-flip*2, -9), (flip*9, -9), (flip*3, -15), (flip*9, -9), (flip*3, -3)]
-      points = [rl.Vector2(x + 31 + 1.4*px, y + 30 + 1.4*py) for px, py in shape]
+      points = [rl.Vector2(x + (31 + 1.4 * px) * scale, y + (30 + 1.4 * py) * scale) for px, py in shape]
       for a, b in itertools.pairwise(points):
-        rl.draw_line_ex(a, b, 7, self._accent)
+        rl.draw_line_ex(a, b, 7 * scale, self._accent)
       for point in points:
-        rl.draw_circle_v(point, 3.5, self._accent)
-      gui_label(rl.Rectangle(x+64, y+11, rect.width-72, 40), format_distance(max(0, instruction.maneuverDistance)), 34, rl.WHITE, FontWeight.BOLD,
+        rl.draw_circle_v(point, 3.5 * scale, self._accent)
+      gui_label(rl.Rectangle(x + 64 * scale, y + 11 * scale, rect.width - 72 * scale, 40 * scale),
+                format_distance(max(0, instruction.maneuverDistance)), round(34 * scale), rl.WHITE, FontWeight.BOLD,
                 alignment_vertical=TextAlignmentVertical.TOP)
     else:
-      gui_label(rl.Rectangle(x+12, y+18, rect.width-24, 30), 'Route unavailable', 26, rl.WHITE, FontWeight.BOLD,
+      gui_label(rl.Rectangle(x + 12 * scale, y + 18 * scale, rect.width - 24 * scale, 30 * scale),
+                'Route unavailable', round(26 * scale), rl.WHITE, FontWeight.BOLD,
                 alignment_vertical=TextAlignmentVertical.TOP)
-    map_rect = rl.Rectangle(x+8, y+61, rect.width-16, rect.height-111)
+    map_rect = rl.Rectangle(x + 8 * scale, y + 61 * scale, rect.width - 16 * scale, rect.height - 111 * scale)
     rl.draw_rectangle_rec(map_rect, rl.BLACK)
     if self._texture is not None and self.map_ready:
-      # A 1:1 crop of the model's frame, centered horizontally with the ego near the bottom.
       width, height = min(map_rect.width, SIZE), min(map_rect.height, SIZE)
-      source = rl.Rectangle((SIZE - width) // 2, min(SIZE - height, max(0, EGO[1] + MARKER_MARGIN - height)), width, height)
-      target = rl.Rectangle(map_rect.x + (map_rect.width - width) / 2, map_rect.y + map_rect.height - height, width, height)
+      display_scale = (min(scale, map_rect.width / SIZE, map_rect.height / SIZE)
+                       if width == SIZE and height == SIZE else 1.0)
+      target_width, target_height = width * display_scale, height * display_scale
+      source = rl.Rectangle((SIZE - width) // 2,
+                            min(SIZE - height, max(0, EGO[1] + MARKER_MARGIN - height)), width, height)
+      target = rl.Rectangle(map_rect.x + (map_rect.width - target_width) / 2,
+                            map_rect.y + (map_rect.height - target_height) / 2, target_width, target_height)
       rl.draw_texture_pro(self._texture, source, target, rl.Vector2(0, 0), 0, rl.WHITE)
     else:
-      self._draw_status(map_rect)
+      self._draw_status(map_rect, scale)
     if self.routing:
       seconds = max(0, instruction.timeRemaining)
       remaining = max(0, instruction.distanceRemaining)
       self._eta_label.set_text(f'{max(1, round(seconds / 60))} min / {format_distance(remaining)}')
       self._limit_label.set_text(self._limit_text())
-      self._limit_label.render(rl.Rectangle(x+9, y+rect.height-75, rect.width-18, 24))
-      self._eta_label.render(rl.Rectangle(x+9, y+rect.height-45, rect.width-18, 40))
+      self._limit_label.set_font_size(round(17 * scale))
+      self._eta_label.set_font_size(round(34 * scale))
+      self._limit_label.render(rl.Rectangle(x + 9 * scale, y + rect.height - 75 * scale,
+                                            rect.width - 18 * scale, 24 * scale))
+      self._eta_label.render(rl.Rectangle(x + 9 * scale, y + rect.height - 45 * scale,
+                                          rect.width - 18 * scale, 40 * scale))
 
   def _limit_text(self) -> str:
     """Legal posted limits, kept explicitly separate from the resolver's effective target."""

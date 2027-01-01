@@ -4,12 +4,13 @@ from openpilot.cereal import log
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui import UI_BORDER_SIZE
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
-from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
+from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer, get_alert
 from openpilot.selfdrive.ui.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel
+from openpilot.system.ui.lib.application import MouseEvent, gui_app
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 
@@ -36,6 +37,9 @@ BORDER_COLORS = {
 WIDE_CAM_MAX_SPEED = 5.0  # m/s (11 mph)
 ROAD_CAM_MIN_SPEED = 10.0  # m/s (22 mph)
 INF_POINT = np.array([1000.0, 0.0, 0.0])
+NAVIGATION_PANEL_WIDTH = 520
+SWIPE_THRESHOLD = 120
+SWIPE_VERTICAL_TOLERANCE = 90
 
 
 class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
@@ -56,6 +60,10 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     self._hud_renderer = HudRenderer()
     self.alert_renderer = AlertRenderer()
     self.driver_state_renderer = DriverStateRenderer()
+    self.navigation_panel = NavigationPanel()
+    self._navigation_collapsed = False
+    self._navigation_was_available = False
+    self._touch_start: tuple[float, float] | None = None
 
   def _render(self, rect):
     # Only render when system is started to avoid invalid data access
@@ -67,11 +75,19 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     # Update calibration before rendering
     self._update_calibration()
 
-    # Create inner content area with border padding
+    navigation_available = (ui_state.started and ui_state.navigation_enabled and ui_state.nav_destination_set and
+                            get_alert(ui_state.sm) is None)
+    if navigation_available and not self._navigation_was_available:
+      self._navigation_collapsed = False
+    self._navigation_was_available = navigation_available
+    show_navigation = navigation_available and not self._navigation_collapsed
+    nav_width = min(NAVIGATION_PANEL_WIDTH, rect.width * 0.32) if show_navigation else 0
+
+    # Create inner content area with border padding. Navigation uses a fixed right column.
     self._content_rect = rl.Rectangle(
       rect.x + UI_BORDER_SIZE,
       rect.y + UI_BORDER_SIZE,
-      rect.width - 2 * UI_BORDER_SIZE,
+      rect.width - 2 * UI_BORDER_SIZE - nav_width,
       rect.height - 2 * UI_BORDER_SIZE,
     )
 
@@ -94,6 +110,11 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     self.alert_renderer.render(self._content_rect)
     self.driver_state_renderer.render(self._content_rect)
 
+    if show_navigation:
+      panel_rect = rl.Rectangle(self._content_rect.x + self._content_rect.width, self._content_rect.y,
+                                nav_width, self._content_rect.height)
+      self.navigation_panel.render(panel_rect)
+
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
 
@@ -104,12 +125,28 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     self._draw_border(rect)
 
   def _handle_mouse_press(self, _):
-    if self._click_callback is not None:
-      self._click_callback()
+    self._touch_start = None
+
+  def _handle_mouse_event(self, mouse_event: MouseEvent):
+    if mouse_event.left_pressed:
+      self._touch_start = (mouse_event.pos.x, mouse_event.pos.y)
+    elif mouse_event.left_released and self._touch_start is not None:
+      start_x, start_y = self._touch_start
+      end_x, end_y = mouse_event.pos.x, mouse_event.pos.y
+      dx, dy = end_x - start_x, end_y - start_y
+      if abs(dx) >= SWIPE_THRESHOLD and abs(dy) <= SWIPE_VERTICAL_TOLERANCE:
+        if ui_state.navigation_enabled and ui_state.nav_destination_set:
+          self._navigation_collapsed = dx > 0
+      elif abs(dx) < 30 and abs(dy) < 30 and self._click_callback is not None:
+        self._click_callback()
+      self._touch_start = None
 
   def _handle_mouse_release(self, _):
-    # We only call click callback on press
     pass
+
+  def close(self):
+    self.navigation_panel.close()
+    super().close()
 
   def _draw_border(self, rect: rl.Rectangle):
     rl.draw_rectangle_lines_ex(rect, UI_BORDER_SIZE, rl.BLACK)

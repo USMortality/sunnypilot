@@ -111,6 +111,10 @@ def _stored_route_speed_enabled() -> bool:
   return ui_state.params.get_bool("SmartCruiseControlRoute")
 
 
+def _stored_navigation_enabled() -> bool:
+  return ui_state.params.get_bool("NavigationEnabled")
+
+
 class NavigationLayout(Widget):
   def __init__(self, search_fn: Callable[..., object] | None = None):
     super().__init__()
@@ -128,6 +132,12 @@ class NavigationLayout(Widget):
     )
     self._search_item.action_item.set_value(lambda: self._last_query or tr("place or address"))
     self._privacy_note = _OneLineNote(tr(SEARCH_PRIVACY_NOTE))
+    self._navigation_toggle = toggle_item(
+      tr("On-road navigation panel"),
+      tr("Show route guidance in a right-side panel beside the driving camera when a destination is active."),
+      initial_state=_stored_navigation_enabled(),
+      callback=self._on_navigation_toggled,
+    )
     self._route_turn_hints_toggle = toggle_item(
       tr("Route turn hints to model"),
       tr("Use upcoming left and right route maneuvers as a one-frame desire hint to the driving model."),
@@ -153,6 +163,7 @@ class NavigationLayout(Widget):
     items = [
       self._search_item,
       self._privacy_note,
+      self._navigation_toggle,
       self._route_turn_hints_toggle,
       self._route_speed_toggle,
       self._status_item,
@@ -281,6 +292,9 @@ class NavigationLayout(Widget):
   def _on_route_turn_hints_toggled(self, enabled: bool) -> None:
     write_route_turn_hints_enabled(ui_state.params, enabled)
 
+  def _on_navigation_toggled(self, enabled: bool) -> None:
+    ui_state.params.put("NavigationEnabled", enabled)
+
   def _on_route_speed_toggled(self, enabled: bool) -> None:
     ui_state.params.put("SmartCruiseControlRoute", enabled)
 
@@ -295,3 +309,4 @@ class NavigationLayout(Widget):
     self._sync_search()
     self._route_turn_hints_toggle.action_item.set_state(_stored_route_turn_hints_enabled())
     self._route_speed_toggle.action_item.set_state(_stored_route_speed_enabled())
+    self._navigation_toggle.action_item.set_state(_stored_navigation_enabled())
