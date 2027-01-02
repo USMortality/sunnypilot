@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from concurrent.futures import Future, ThreadPoolExecutor
 import time
 
 import numpy as np
@@ -22,7 +23,9 @@ class MapsD:
     self.renderer = None
     self.tracker = None
     self.route = np.empty((0, 2))
-    self.prefetched = False
+    self.prefetch_future: Future | None = None
+    self.prefetched_tiles: set[tuple[int, int]] = set()
+    self.prefetcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mapsd-prefetch")
     self.retry_at = 0.0
 
   def update(self, sm) -> tuple[np.ndarray, int]:
@@ -32,35 +35,54 @@ class MapsD:
       if not np.array_equal(route, self.route):
         self.route = route
         self.tracker = RouteTracker(route) if len(route) >= 2 else None  # progress along the route starts over
-        self.prefetched = False
     now = time.monotonic()
     source = latest_gps_source(sm)
     try:
       if self.tracker is not None and now >= self.retry_at:
-        if self.renderer is None:
-          self.renderer = MapRenderer(PMTiles(RemoteTiles()))
-        if not self.prefetched:
-          # TODO: fetch the tiles more intelligently on demand
-          # Every tile the route can show is fetched up front, so each render below is a cache hit.
-          self.renderer.prefetch(self.route)
-          self.prefetched = True
-        if source is not None:
-          gps = sm[source]
-          # As in training, the map is centered on the route and headed along it, not at the GPS fix.
-          image, valid = self.renderer.render(*self.tracker.snap(gps.longitude, gps.latitude), self.route)
-          if valid:
-            return image, sm.logMonoTime[source]
+        if source is None:
+          return np.zeros((SIZE, SIZE), dtype=np.uint8), 0
+        gps = sm[source]
+        # As in training, the map is centered on the route and headed along it, not at the GPS fix.
+        pose = self.tracker.snap(gps.longitude, gps.latitude)
+        self._update_prefetch(pose)
+        # Opening the archive and fetching the visible tiles can block on network I/O.
+        # Keep that work off mapsd's 20 Hz loop and out of model/camera scheduling.
+        if self.prefetch_future is not None:
+          return np.zeros((SIZE, SIZE), dtype=np.uint8), 0
+        image, valid = self.renderer.render(*pose, self.route)
+        if valid:
+          return image, sm.logMonoTime[source]
     except Exception:  # a failed fetch, or a corrupt cached tile
       cloudlog.exception('mapsd.render_failed')
       self.close()  # a changed archive needs a fresh reader
       self.retry_at = now + RETRY_SECONDS
     return np.zeros((SIZE, SIZE), dtype=np.uint8), 0
 
+  def _update_prefetch(self, pose: tuple[float, float, float]):
+    if self.prefetch_future is not None:
+      if not self.prefetch_future.done():
+        return
+      renderer, tiles = self.prefetch_future.result()  # propagate tile errors through update's retry handling
+      self.renderer = renderer
+      self.prefetched_tiles = tiles
+      self.prefetch_future = None
+
+    needed = set(self.renderer.view_tiles(pose[0], pose[1])) if self.renderer is not None else set()
+    if self.renderer is None or not needed.issubset(self.prefetched_tiles):
+      self.prefetch_future = self.prefetcher.submit(self._prepare_renderer, self.renderer, pose)
+
+  @staticmethod
+  def _prepare_renderer(renderer: MapRenderer | None, pose: tuple[float, float, float]) -> tuple[MapRenderer, set[tuple[int, int]]]:
+    if renderer is None:
+      renderer = MapRenderer(PMTiles(RemoteTiles()))
+    return renderer, renderer.prefetch_view(pose[0], pose[1])
+
   def close(self):
     if self.renderer is not None:
       self.renderer.archive.close()
     self.renderer = None
-    self.prefetched = False
+    self.prefetched_tiles.clear()
+    self.prefetch_future = None
 
 
 def main():

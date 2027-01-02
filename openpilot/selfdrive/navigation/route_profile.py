@@ -18,7 +18,9 @@ from openpilot.selfdrive.navigation.route import cumulative_distance, local_mete
 MAPBOX_SOURCE = "mapbox"
 OSM_SOURCE = "osm"
 
-SAMPLE_SPACING_M = 2.0
+# Four metre samples retain useful curve and limit resolution while keeping a
+# full-route braking-envelope rebuild well below a second on device.
+SAMPLE_SPACING_M = 4.0
 CURVATURE_WINDOW_M = 80.0
 CURVATURE_SMOOTHING_M = 80.0
 MIN_CURVE_EVENT_LENGTH_M = 100.0
@@ -84,22 +86,18 @@ def compute_curvature(coordinates: np.ndarray, distances: np.ndarray, window_m: 
     return curvature
   local = local_meters(coordinates, coordinates[0])
   half = max(1, int(round(window_m / max(float(np.median(np.diff(distances))), 1e-6) / 2)))
-  for i in range(half, n - half):
-    a = local[i - half]
-    b = local[i]
-    c = local[i + half]
-    ab = np.linalg.norm(b - a)
-    bc = np.linalg.norm(c - b)
-    np.linalg.norm(a - c)
-    if ab <= 1e-6 or bc <= 1e-6:
-      continue
-    incoming = (b - a) / ab
-    outgoing = (c - b) / bc
-    cross = incoming[0] * outgoing[1] - incoming[1] * outgoing[0]
-    dot = float(np.clip(np.dot(incoming, outgoing), -1.0, 1.0))
-    heading_change = abs(float(np.arctan2(cross, dot)))
-    # Segment chord headings are centered halfway into each leg, so their separation is half the combined span.
-    curvature[i] = 2.0 * heading_change / (ab + bc)
+  incoming = local[half:n - half] - local[:n - 2 * half]
+  outgoing = local[2 * half:] - local[half:n - half]
+  ab = np.linalg.norm(incoming, axis=1)
+  bc = np.linalg.norm(outgoing, axis=1)
+  valid = (ab > 1e-6) & (bc > 1e-6)
+  incoming[valid] /= ab[valid, None]
+  outgoing[valid] /= bc[valid, None]
+  cross = incoming[:, 0] * outgoing[:, 1] - incoming[:, 1] * outgoing[:, 0]
+  dot = np.clip(np.einsum("ij,ij->i", incoming, outgoing), -1.0, 1.0)
+  heading_change = np.abs(np.arctan2(cross, dot))
+  # Segment chord headings are centered halfway into each leg, so their separation is half the combined span.
+  curvature[half:n - half] = np.where(valid, 2.0 * heading_change / np.maximum(ab + bc, 1e-6), 0.0)
   # Route geometry can have vertex noise, so smooth curvature over a distance tied to road scale rather than a
   # handful of 2 m samples. This prevents isolated vertices from briefly lifting the curve speed cap.
   if n >= 3:
@@ -210,15 +208,15 @@ def max_start_speed(v_end: float, distance: float, decel: float = ROUTE_MAX_DECE
   dv = 0.5 * decel * (-b + np.sqrt(b * b - 4.0 * c / decel))
   if dv >= decel * decel / jerk:
     return float(min(v_end + dv, MAX_CURVE_SPEED_MS))
-  # Short triangular profile: bisection on the small remaining range.
-  lo, hi = float(v_end), float(v_end + decel * decel / jerk)
-  for _ in range(28):
-    mid = 0.5 * (lo + hi)
-    if slow_distance(mid, v_end, decel, jerk) <= distance:
-      lo = mid
-    else:
-      hi = mid
-  return min(lo, MAX_CURVE_SPEED_MS)
+  # Short triangular profile. Solve D = 2*v_end*y + jerk*y^3, where
+  # y = sqrt((v_start - v_end) / jerk). Newton converges quickly from the
+  # triangular/trapezoidal boundary and avoids dozens of Python iterations.
+  y = min(decel / jerk, (distance / jerk) ** (1.0 / 3.0))
+  if v_end > 1e-9:
+    y = min(y, distance / (2.0 * v_end))
+  for _ in range(5):
+    y -= (2.0 * v_end * y + jerk * y * y * y - distance) / (2.0 * v_end + 3.0 * jerk * y * y)
+  return min(v_end + jerk * y * y, MAX_CURVE_SPEED_MS)
 
 
 def apply_braking_envelope(speeds: np.ndarray, distances: np.ndarray, decel: float = ROUTE_MAX_DECEL_MS2,

@@ -180,6 +180,12 @@ class MapRenderer:
   def prefetch(self, route: np.ndarray):
     self.archive.prefetch((self.zoom, x, y) for x, y in self.route_tiles(route))
 
+  def prefetch_view(self, longitude: float, latitude: float) -> set[tuple[int, int]]:
+    """Fetch only the tiles needed for the current frame, leaving future route tiles lazy."""
+    tiles = set(self.view_tiles(longitude, latitude))
+    self.archive.prefetch((self.zoom, x, y) for x, y in tiles)
+    return tiles
+
   def render(self, longitude: float, latitude: float, bearing: float, route: np.ndarray) -> tuple[np.ndarray, bool]:
     """The map image at a position and bearing, and whether every tile was present with a road near the ego."""
     image = np.full((SIZE, SIZE), BACKGROUND, dtype=np.uint8)

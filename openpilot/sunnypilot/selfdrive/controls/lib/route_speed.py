@@ -5,6 +5,8 @@ the longitudinal planner consumes their minimum as one route target.
 """
 from __future__ import annotations
 
+import os
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -14,10 +16,11 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.common.params import UnknownKeyName
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.route import PROJECTION_WINDOW, RouteTracker
 from openpilot.selfdrive.navigation.route_profile import (
   MAPBOX_SOURCE, ROUTE_MAX_DECEL_MS2, ROUTE_MATCH_MAX_LATERAL_M, MapboxMaxSpeed, OsmLiveLimit,
-  RouteSpeedProfile, build_route_speed_profile, route_id,
+  RouteSpeedProfile, associate_posted_limits, build_route_speed_profile, route_id,
 )
 from openpilot.selfdrive.navigation.resolver_projection import project_resolver_values
 from openpilot.selfdrive.controls.lib.curve_speed import MAX_LAT_ACCEL
@@ -46,6 +49,26 @@ ROUTE_GAP_SEARCH_MAX_M = 2000.0
 ROUTE_GAP_SPEED_MARGIN = 1.5
 _PROFILE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="route-speed-profile")
 _PROJECTION_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="route-speed-projection")
+
+
+def _build_profile_in_background(route: np.ndarray, v_cruise: float, annotations: MapboxMaxSpeed | None,
+                                 osm: OsmLiveLimit | None, max_lateral_accel: float,
+                                 curve_lookahead_factor: float) -> RouteSpeedProfile | None:
+  # Profile construction has a CPU-heavy Python braking-envelope pass. Keep it below
+  # real-time planner/model work so a newly selected route cannot starve the device.
+  try:
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
+  except (AttributeError, OSError):
+    pass
+
+  wall_start, cpu_start = time.perf_counter(), time.thread_time()
+  profile = build_route_speed_profile(route, v_cruise, annotations, osm,
+                                      max_lateral_accel=max_lateral_accel,
+                                      curve_lookahead_factor=curve_lookahead_factor)
+  cloudlog.info("route_speed.profile_built points=%d samples=%d wall_ms=%.1f cpu_ms=%.1f",
+                len(route), 0 if profile is None else len(profile.distances),
+                (time.perf_counter() - wall_start) * 1000, (time.thread_time() - cpu_start) * 1000)
+  return profile
 
 
 @dataclass(frozen=True)
@@ -239,9 +262,8 @@ class RouteSpeedController:
     self._resolver_projection_future = None
     self._resolver_projection_request_key = None
     self._profile_future = _PROFILE_EXECUTOR.submit(
-      build_route_speed_profile, self.route.copy(), v_cruise, self._annotations, osm,
-      max_lateral_accel=MAX_LAT_ACCEL * curve_factor ** 2,
-      curve_lookahead_factor=curve_lookahead,
+      _build_profile_in_background, self.route.copy(), v_cruise, self._annotations, osm,
+      MAX_LAT_ACCEL * curve_factor ** 2, curve_lookahead,
     )
 
   def _project_resolver(self, key, context, projection_speed, policy, lookahead_down, offset_ms, lookahead_up,
@@ -280,6 +302,10 @@ class RouteSpeedController:
       return
     try:
       self.profile = future.result()
+      # Annotations can arrive while the curve envelope is being built. Apply
+      # the newest posted limits here rather than scheduling another full build.
+      if self.profile is not None:
+        self.profile.posted = associate_posted_limits(self.profile.distances, self._annotations, self.profile.osm)
       self.v_cruise = self._profile_request_cruise
       self._profile_curve_factor = self._profile_request_curve_factor
       self._profile_curve_lookahead = self._profile_request_curve_lookahead
@@ -298,6 +324,19 @@ class RouteSpeedController:
     self._profile_request_cruise = None
     self._profile_request_curve_factor = None
     self._profile_request_curve_lookahead = None
+
+  def _refresh_profile_annotations(self, osm: OsmLiveLimit | None) -> None:
+    if self.profile is None:
+      return
+    self.profile.osm = osm
+    self.profile.posted = associate_posted_limits(self.profile.distances, self._annotations, osm)
+    self._resolver_projection_key = None
+    self._resolver_projection_context = None
+    self._resolver_projection = None
+    if self._resolver_projection_future is not None:
+      self._resolver_projection_future.cancel()
+    self._resolver_projection_future = None
+    self._resolver_projection_request_key = None
 
   def update(self, nav_route, route_updated: bool, gps: tuple[float, float] | None, v_ego: float,
              v_cruise: float, osm: OsmLiveLimit | None = None,
@@ -347,7 +386,7 @@ class RouteSpeedController:
       if annotations is not None:
         self._annotations = annotations
         if route_enabled:
-          self._build(v_cruise, osm, curve_factor, curve_lookahead, keep_current=self.profile is not None)
+          self._refresh_profile_annotations(osm)
 
     if (route_enabled and self.route is not None and self._profile_future is None and now >= self._profile_retry_after and
         (self._profile_curve_factor != curve_factor or self._profile_curve_lookahead != curve_lookahead)):
